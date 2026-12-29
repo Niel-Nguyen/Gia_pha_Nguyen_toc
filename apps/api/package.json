@@ -1,0 +1,23 @@
+{
+  "name": "@giapha/api",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx src/server.ts",
+    "build": "tsc --outDir dist --noEmit false",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@giapha/db": "workspace:*",
+    "@giapha/domain": "workspace:*",
+    "drizzle-orm": "0.39.3",
+    "fastify": "5.2.1",
+    "mysql2": "3.12.0",
+    "zod": "3.24.1"
+  },
+  "devDependencies": {
+    "tsx": "4.19.2"
+  }
+}

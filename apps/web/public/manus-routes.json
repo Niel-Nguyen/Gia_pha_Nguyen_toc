@@ -1,0 +1,8 @@
+{
+  "routes": [
+    { "path": "/", "title": "Cây gia phả" },
+    { "path": "/login", "title": "Đăng nhập" },
+    { "path": "/people/:personId", "title": "Hồ sơ thành viên" },
+    { "path": "/kinship", "title": "Tìm vai vế" }
+  ]
+}
