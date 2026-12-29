@@ -645,6 +645,7 @@ export function App() {
           (r.entityType === 'person' ||
             r.entityType === 'parent_child' ||
           r.entityType === 'union' ||
+          r.entityType === 'anonymous_grave' ||
           (!session && r.entityType === 'event')),
       ) ?? null,
     [revisions, session, undoneIds],
@@ -700,6 +701,19 @@ export function App() {
         const union = target.before as unknown as UnionEdge;
         setUnionEdges((prev) => [...prev, union]);
       }
+    } else if (target.entityType === 'anonymous_grave') {
+      const number = Number(target.entityId);
+      if (target.action === 'create') {
+        setAnonymousGraves((prev) => prev.filter((grave) => grave.number !== number));
+      } else if (target.action === 'update' && target.before) {
+        const restored = target.before as unknown as AnonymousGrave;
+        setAnonymousGraves((prev) =>
+          prev.map((grave) => (grave.number === number ? restored : grave)),
+        );
+      } else if (target.action === 'delete' && target.before) {
+        const restored = target.before as unknown as AnonymousGrave;
+        setAnonymousGraves((prev) => [...prev, restored].sort((a, b) => a.number - b.number));
+      }
     } else if (target.entityType === 'event' && target.action === 'create') {
       setEvents((prev) => prev.filter((ev) => ev.id !== target.entityId));
     }
@@ -737,6 +751,7 @@ export function App() {
     setParentChildEdges(bundle.parentChildEdges);
     setUnionEdges(bundle.unionEdges);
     setEvents(bundle.events ?? []);
+    setAnonymousGraves(bundle.anonymousGraves ?? []);
     const nextRoot = bundle.clan.rootPersonId ?? bundle.people[0]?.id ?? '';
     setRootPersonId(nextRoot);
     setSelectedPersonId(nextRoot);
@@ -1065,6 +1080,7 @@ export function App() {
           parentChildEdges={parentChildEdges}
           unionEdges={unionEdges}
           events={events}
+          anonymousGraves={anonymousGraves}
           revisions={revisions}
           canUndo={Boolean(latestReversibleRevision)}
           onUndoLatest={handleUndoLatest}

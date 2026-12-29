@@ -692,8 +692,7 @@ export class FamilyService {
   }
 
   /**
-   * Reverts the most recent reversible revision (create/update/delete on person,
-   * parent_child, or union) while preserving referential integrity and graph invariants.
+   * Reverts the most recent reversible revision while preserving data integrity.
    */
   async undoLatestRevision(
     clanId: string,
@@ -711,7 +710,10 @@ export class FamilyService {
       (r) =>
         !undoneIds.has(r.id) &&
         (r.action === 'create' || r.action === 'update' || r.action === 'delete') &&
-        (r.entityType === 'person' || r.entityType === 'parent_child' || r.entityType === 'union'),
+        (r.entityType === 'person' ||
+          r.entityType === 'parent_child' ||
+          r.entityType === 'union' ||
+          r.entityType === 'anonymous_grave'),
     );
 
     if (!target) {
@@ -796,6 +798,31 @@ export class FamilyService {
       } else {
         throw new ServiceError(400, 'UNDO_UNSUPPORTED', 'Không thể hoàn tác thay đổi hôn phối này.');
       }
+    } else if (target.entityType === 'anonymous_grave') {
+      const number = Number(target.entityId);
+      if (!Number.isInteger(number) || number < 1) {
+        throw new ServiceError(400, 'UNDO_INVALID_TARGET', 'Số mộ vô danh cần hoàn tác không hợp lệ.');
+      }
+      if (target.action === 'create') {
+        const deleted = await this.repo.deleteAnonymousGrave(clanId, number);
+        if (!deleted) {
+          throw new ServiceError(409, 'UNDO_INTEGRITY_CONFLICT', 'Không tìm thấy mộ vô danh cần xóa.');
+        }
+      } else if (target.action === 'update' && target.before) {
+        const previous = target.before as unknown as AnonymousGrave;
+        const restored = await this.repo.updateAnonymousGrave(clanId, number, {
+          burialAddress: previous.burialAddress,
+          burialMapUrl: previous.burialMapUrl,
+        });
+        if (!restored) {
+          throw new ServiceError(409, 'UNDO_INTEGRITY_CONFLICT', 'Không tìm thấy mộ vô danh cần khôi phục.');
+        }
+      } else if (target.action === 'delete' && target.before) {
+        const grave = target.before as unknown as AnonymousGrave;
+        await this.repo.restoreAnonymousGrave(clanId, grave);
+      } else {
+        throw new ServiceError(400, 'UNDO_UNSUPPORTED', 'Không đủ dữ liệu để hoàn tác mộ vô danh.');
+      }
     }
 
     const undoRevision = await this.repo.createRevision(clanId, {
@@ -829,12 +856,13 @@ export class FamilyService {
     this.assertAdmin(actor, clanId);
     const clan = await this.repo.getClan(clanId);
     if (!clan) throw new ServiceError(404, 'CLAN_NOT_FOUND', 'Không tìm thấy dòng họ.');
-    const [people, parentChildEdges, unionEdges, events, media] = await Promise.all([
+    const [people, parentChildEdges, unionEdges, events, media, anonymousGraves] = await Promise.all([
       this.repo.listPeople(clanId),
       this.repo.listParentChildEdges(clanId),
       this.repo.listUnionEdges(clanId),
       this.repo.listEvents(clanId),
       this.repo.listMedia(clanId),
+      this.repo.listAnonymousGraves(clanId),
     ]);
     return createClanExportBundle({
       clan,
@@ -843,6 +871,7 @@ export class FamilyService {
       unionEdges,
       events,
       media,
+      anonymousGraves,
     });
   }
 
@@ -890,6 +919,23 @@ export class FamilyService {
       );
       if (!dup) {
         await this.repo.createUnionEdge(clanId, { ...union, clanId });
+      }
+    }
+
+    const existingGraves = await this.repo.listAnonymousGraves(clanId);
+    for (const grave of bundle.anonymousGraves ?? []) {
+      const existing = existingGraves.find((item) => item.id === grave.id);
+      if (existing) {
+        await this.repo.updateAnonymousGrave(clanId, existing.number, {
+          burialAddress: grave.burialAddress,
+          burialMapUrl: grave.burialMapUrl,
+        });
+      } else {
+        await this.repo.createAnonymousGrave(clanId, {
+          id: grave.id,
+          burialAddress: grave.burialAddress,
+          burialMapUrl: grave.burialMapUrl,
+        });
       }
     }
 

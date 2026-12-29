@@ -70,6 +70,33 @@ describe('FamilyService authorization and privacy', () => {
     expect(next.number).toBe(3);
   });
 
+  it('undoes anonymous grave create, update, and delete while preserving identity', async () => {
+    const { service, admin } = createFixture();
+
+    const created = await service.createAnonymousGrave(SEED_CLAN_ID, admin, {
+      burialAddress: 'Nghĩa trang ban đầu',
+    });
+    await service.undoLatestRevision(SEED_CLAN_ID, admin);
+    expect(await service.listAnonymousGraves(SEED_CLAN_ID, admin)).toEqual([]);
+
+    const updatedTarget = await service.createAnonymousGrave(SEED_CLAN_ID, admin, {
+      burialAddress: 'Địa chỉ cũ',
+    });
+    await service.updateAnonymousGrave(SEED_CLAN_ID, admin, updatedTarget.number, {
+      burialAddress: 'Địa chỉ mới',
+    });
+    await service.undoLatestRevision(SEED_CLAN_ID, admin);
+    expect((await service.listAnonymousGraves(SEED_CLAN_ID, admin))[0].burialAddress).toBe('Địa chỉ cũ');
+
+    await service.deleteAnonymousGrave(SEED_CLAN_ID, admin, updatedTarget.number);
+    await service.undoLatestRevision(SEED_CLAN_ID, admin);
+    const restored = await service.listAnonymousGraves(SEED_CLAN_ID, admin);
+    expect(restored).toEqual([{ ...updatedTarget, burialAddress: 'Địa chỉ cũ' }]);
+    expect(restored[0].number).toBe(updatedTarget.number);
+    expect(restored[0].id).toBe(updatedTarget.id);
+    expect(created.id).not.toBe(updatedTarget.id);
+  });
+
   it('blocks pending members from reading clan data', async () => {
     const { service, pending } = createFixture();
     await expect(service.getTree(SEED_CLAN_ID, pending)).rejects.toThrow(ServiceError);
@@ -183,8 +210,12 @@ describe('FamilyService authorization and privacy', () => {
 
   it('exports and imports into an empty isolated repository', async () => {
     const { service, admin } = createFixture();
+    const grave = await service.createAnonymousGrave(SEED_CLAN_ID, admin, {
+      burialAddress: 'Nghĩa trang gia đình',
+    });
     const bundle = await service.exportClan(SEED_CLAN_ID, admin);
     expect(bundle.people.length).toBeGreaterThanOrEqual(20);
+    expect(bundle.anonymousGraves).toEqual([grave]);
 
     const targetRepo = new MemoryFamilyRepository();
     const targetService = new FamilyService(targetRepo);
@@ -192,5 +223,9 @@ describe('FamilyService authorization and privacy', () => {
     expect(result.valid).toBe(true);
     expect(result.applied).toBe(true);
     expect((await targetRepo.listPeople(SEED_CLAN_ID)).length).toBe(bundle.people.length);
+    await targetService.importClan(SEED_CLAN_ID, admin, bundle, { dryRun: false });
+    expect(await targetRepo.listAnonymousGraves(SEED_CLAN_ID)).toMatchObject([
+      { id: grave.id, burialAddress: grave.burialAddress },
+    ]);
   });
 });

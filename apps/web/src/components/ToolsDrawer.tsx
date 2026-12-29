@@ -5,6 +5,7 @@ import {
   validateImportBundle,
   type Clan,
   type ClanExportBundle,
+  type AnonymousGrave,
   type FamilyEvent,
   type ImportDryRunSummary,
   type ParentChildEdge,
@@ -23,6 +24,7 @@ interface ToolsDrawerProps {
   parentChildEdges: ParentChildEdge[];
   unionEdges: UnionEdge[];
   events: FamilyEvent[];
+  anonymousGraves: AnonymousGrave[];
   revisions: Revision[];
   canUndo: boolean;
   onUndoLatest: () => void;
@@ -38,6 +40,7 @@ export function ToolsDrawer({
   parentChildEdges,
   unionEdges,
   events,
+  anonymousGraves,
   revisions,
   canUndo,
   onUndoLatest,
@@ -61,6 +64,7 @@ export function ToolsDrawer({
       parentChildEdges,
       unionEdges,
       events,
+      anonymousGraves,
     });
     const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -80,7 +84,14 @@ export function ToolsDrawer({
       setDryRun({
         valid: false,
         errors: ['JSON không hợp lệ. Vui lòng kiểm tra cú pháp file.'],
-        counts: { people: 0, parentChildEdges: 0, unionEdges: 0, events: 0, media: 0 },
+        counts: {
+          people: 0,
+          parentChildEdges: 0,
+          unionEdges: 0,
+          events: 0,
+          media: 0,
+          anonymousGraves: 0,
+        },
         healthIssues: [],
       });
     }
@@ -97,7 +108,9 @@ export function ToolsDrawer({
       }
       await onImportApply(parsed);
       setImportError('');
-      setImportMessage(`Đã import thành công ${summary.counts.people} thành viên.`);
+      setImportMessage(
+        `Đã import thành công ${summary.counts.people} thành viên và ${summary.counts.anonymousGraves} mộ vô danh.`,
+      );
     } catch (error) {
       setImportMessage('');
       setImportError(error instanceof Error ? error.message : 'Không thể import dữ liệu JSON.');
@@ -291,7 +304,7 @@ export function ToolsDrawer({
                   <strong>{dryRun.valid ? 'Hợp lệ, sẵn sàng import.' : 'Phát hiện lỗi:'}</strong>
                   <p>
                     Thành viên: {dryRun.counts.people} · Cha/mẹ – con: {dryRun.counts.parentChildEdges} ·
-                    Hôn phối: {dryRun.counts.unionEdges}
+                    Hôn phối: {dryRun.counts.unionEdges} · Mộ vô danh: {dryRun.counts.anonymousGraves}
                   </p>
                   {dryRun.errors.length > 0 && (
                     <ul>

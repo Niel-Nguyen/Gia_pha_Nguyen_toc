@@ -216,6 +216,7 @@ export const anonymousGraves = mysqlTable(
   'anonymous_graves',
   {
     number: int('number').autoincrement().primaryKey(),
+    id: varchar('id', { length: 64 }).notNull(),
     clanId: varchar('clan_id', { length: 64 })
       .notNull()
       .references(() => clans.id, { onDelete: 'cascade' }),
@@ -223,7 +224,10 @@ export const anonymousGraves = mysqlTable(
     burialMapUrl: text('burial_map_url'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [index('anonymous_graves_clan_idx').on(table.clanId, table.number)],
+  (table) => [
+    uniqueIndex('anonymous_graves_clan_id_unique').on(table.clanId, table.id),
+    index('anonymous_graves_clan_idx').on(table.clanId, table.number),
+  ],
 );
 
 export const revisions = mysqlTable(

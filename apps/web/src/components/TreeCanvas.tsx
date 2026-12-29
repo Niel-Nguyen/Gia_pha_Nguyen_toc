@@ -9,6 +9,14 @@ interface LineSegment {
   highlighted: boolean;
 }
 
+interface MiniMapNode {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 interface TreeCanvasProps {
   people: Person[];
   generations: Record<string, number>;
@@ -68,6 +76,8 @@ export function TreeCanvas({
   const viewportRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const nodeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const layoutZoomRef = useRef(1);
+  const fitViewRef = useRef(false);
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -75,9 +85,75 @@ export function TreeCanvas({
   const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const [lines, setLines] = useState<LineSegment[]>([]);
   const [svgSize, setSvgSize] = useState({ width: 0, height: 0 });
+  const [collapsedPersonIds, setCollapsedPersonIds] = useState<Set<string>>(() => new Set());
+  const [miniMapNodes, setMiniMapNodes] = useState<MiniMapNode[]>([]);
 
+  const hiddenPersonIds = useMemo(() => {
+    const childrenByParent = new Map<string, string[]>();
+    for (const edge of parentChildEdges) {
+      const children = childrenByParent.get(edge.parentId) ?? [];
+      children.push(edge.childId);
+      childrenByParent.set(edge.parentId, children);
+    }
+
+    const hidden = new Set<string>();
+    const hideSubtrees = (starts: string[]) => {
+      const pending = starts.slice();
+      while (pending.length > 0) {
+        const personId = pending.pop();
+        if (!personId || personId === rootPersonId || hidden.has(personId)) continue;
+        hidden.add(personId);
+        pending.push(...(childrenByParent.get(personId) ?? []));
+      }
+    };
+    hideSubtrees(
+      Array.from(collapsedPersonIds).flatMap(
+        (personId) => childrenByParent.get(personId) ?? [],
+      ),
+    );
+
+    let addedSpouseBranch = true;
+    while (addedSpouseBranch) {
+      addedSpouseBranch = false;
+      for (const union of unionEdges) {
+        const aIsHidden = hidden.has(union.partnerAId);
+        const bIsHidden = hidden.has(union.partnerBId);
+        if (aIsHidden === bIsHidden) continue;
+        const partnerId = aIsHidden ? union.partnerBId : union.partnerAId;
+        if (partnerId === rootPersonId || hidden.has(partnerId)) continue;
+        const hasVisibleParents = parentChildEdges.some(
+          (edge) => edge.childId === partnerId && !hidden.has(edge.parentId),
+        );
+        if (hasVisibleParents) continue;
+        const previousSize = hidden.size;
+        hideSubtrees([partnerId]);
+        addedSpouseBranch = hidden.size > previousSize || addedSpouseBranch;
+      }
+    }
+    return hidden;
+  }, [collapsedPersonIds, parentChildEdges, rootPersonId, unionEdges]);
+
+  const visiblePeople = useMemo(
+    () => people.filter((person) => !hiddenPersonIds.has(person.id)),
+    [hiddenPersonIds, people],
+  );
+  const visibleParentChildEdges = useMemo(
+    () =>
+      parentChildEdges.filter(
+        (edge) => !hiddenPersonIds.has(edge.parentId) && !hiddenPersonIds.has(edge.childId),
+      ),
+    [hiddenPersonIds, parentChildEdges],
+  );
+  const visibleUnionEdges = useMemo(
+    () =>
+      unionEdges.filter(
+        (union) =>
+          !hiddenPersonIds.has(union.partnerAId) && !hiddenPersonIds.has(union.partnerBId),
+      ),
+    [hiddenPersonIds, unionEdges],
+  );
   const generationNumbers = Array.from(
-    new Set(people.map((p) => generations[p.id] ?? p.generation)),
+    new Set(visiblePeople.map((p) => generations[p.id] ?? p.generation)),
   ).sort((a, b) => a - b);
   const bloodlineIds = useMemo(() => {
     const childrenByParent = new Map<string, string[]>();
@@ -134,6 +210,47 @@ export function TreeCanvas({
     });
   }, []);
 
+  const centerPersonAtZoom = useCallback(
+    (personId: string, nextZoom: number) => {
+      layoutZoomRef.current = nextZoom;
+      fitViewRef.current = false;
+      const viewport = viewportRef.current;
+      const canvas = canvasRef.current;
+      const node = nodeRefs.current.get(personId);
+      if (!viewport || !canvas || !node) {
+        centerTreeAtZoom(nextZoom);
+        setZoom(nextZoom);
+        return;
+      }
+
+      const canvasRect = canvas.getBoundingClientRect();
+      const nodeRect = node.getBoundingClientRect();
+      const localX = (nodeRect.left + nodeRect.width / 2 - canvasRect.left) / zoom;
+      const localY = (nodeRect.top + nodeRect.height / 2 - canvasRect.top) / zoom;
+      setZoom(nextZoom);
+      setPan({
+        x: viewport.clientWidth / 2 - localX * nextZoom,
+        y: viewport.clientHeight / 2 - localY * nextZoom,
+      });
+    },
+    [centerTreeAtZoom, zoom],
+  );
+
+  const handleFitTree = useCallback(() => {
+    const viewport = viewportRef.current;
+    const canvas = canvasRef.current;
+    if (!viewport || !canvas) return;
+    const nextZoom = Math.min(
+      1,
+      Math.max(1, viewport.clientWidth - 48) / canvas.offsetWidth,
+      Math.max(1, viewport.clientHeight - 48) / canvas.offsetHeight,
+    );
+    fitViewRef.current = true;
+    layoutZoomRef.current = nextZoom;
+    setZoom(nextZoom);
+    centerTreeAtZoom(nextZoom);
+  }, [centerTreeAtZoom]);
+
   const recomputeLines = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -158,7 +275,7 @@ export function TreeCanvas({
       };
     };
 
-    for (const union of unionEdges) {
+    for (const union of visibleUnionEdges) {
       const a = getBox(union.partnerAId);
       const b = getBox(union.partnerBId);
       if (!a || !b) continue;
@@ -174,7 +291,7 @@ export function TreeCanvas({
     }
 
     const parentsByChild = new Map<string, string[]>();
-    for (const edge of parentChildEdges) {
+    for (const edge of visibleParentChildEdges) {
       const parents = parentsByChild.get(edge.childId) ?? [];
       if (!parents.includes(edge.parentId)) parents.push(edge.parentId);
       parentsByChild.set(edge.childId, parents);
@@ -276,28 +393,54 @@ export function TreeCanvas({
       width: canvas.scrollWidth,
       height: canvas.scrollHeight,
     });
+    setMiniMapNodes(
+      Array.from(nodeRefs.current.entries()).flatMap(([id, node]) => {
+        const rect = node.getBoundingClientRect();
+        return [{
+          id,
+          x: (rect.left - canvasRect.left) / scale,
+          y: (rect.top - canvasRect.top) / scale,
+          width: rect.width / scale,
+          height: rect.height / scale,
+        }];
+      }),
+    );
     setLines(nextLines);
-  }, [highlightedPathIds, parentChildEdges, unionEdges, zoom]);
+  }, [highlightedPathIds, visibleParentChildEdges, visibleUnionEdges, zoom]);
 
   useLayoutEffect(() => {
-    centerTreeAtZoom(zoom);
-  }, [centerTreeAtZoom, generations, parentChildEdges, people, unionEdges, zoom]);
+    centerTreeAtZoom(layoutZoomRef.current);
+  }, [
+    centerTreeAtZoom,
+    generations,
+    parentChildEdges,
+    people,
+    unionEdges,
+    visiblePeople,
+    visibleParentChildEdges,
+    visibleUnionEdges,
+  ]);
 
   useLayoutEffect(() => {
     recomputeLines();
-  }, [recomputeLines, people, generations]);
+  }, [recomputeLines, visiblePeople, generations]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => recomputeLines());
     observer.observe(canvas);
-    window.addEventListener('resize', recomputeLines);
+    const handleWindowResize = () => {
+      if (fitViewRef.current) handleFitTree();
+      else centerTreeAtZoom(layoutZoomRef.current);
+      recomputeLines();
+    };
+    window.addEventListener('resize', handleWindowResize);
     return () => {
       observer.disconnect();
-      window.removeEventListener('resize', recomputeLines);
+      window.removeEventListener('resize', handleWindowResize);
     };
-  }, [recomputeLines]);
+  }, [centerTreeAtZoom, handleFitTree, recomputeLines]);
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
@@ -326,27 +469,56 @@ export function TreeCanvas({
   };
 
   const handleResetView = () => {
-    setZoom(1);
-    centerTreeAtZoom(1);
+    centerPersonAtZoom(selectedPersonId, 1);
   };
 
   const handleZoom = (nextZoom: number) => {
-    setZoom(nextZoom);
-    centerTreeAtZoom(nextZoom);
+    const boundedZoom = Math.max(0.04, Math.min(1.6, nextZoom));
+    fitViewRef.current = false;
+    layoutZoomRef.current = boundedZoom;
+    setZoom(boundedZoom);
+    centerTreeAtZoom(boundedZoom);
+  };
+
+  const miniMapWidth = 190;
+  const miniMapHeight = 120;
+  const miniMapScale = Math.min(
+    (miniMapWidth - 12) / Math.max(svgSize.width, 1),
+    (miniMapHeight - 12) / Math.max(svgSize.height, 1),
+  );
+  const miniMapOffsetX = (miniMapWidth - svgSize.width * miniMapScale) / 2;
+  const miniMapOffsetY = (miniMapHeight - svgSize.height * miniMapScale) / 2;
+  const miniMapViewport = {
+    x: miniMapOffsetX + ((-pan.x) / zoom) * miniMapScale,
+    y: miniMapOffsetY + ((-pan.y) / zoom) * miniMapScale,
+    width: ((viewportRef.current?.clientWidth ?? 0) / zoom) * miniMapScale,
+    height: ((viewportRef.current?.clientHeight ?? 0) / zoom) * miniMapScale,
+  };
+
+  const handleMiniMapClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+    const viewport = viewportRef.current;
+    if (!viewport || miniMapScale <= 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const localX = (event.clientX - rect.left - miniMapOffsetX) / miniMapScale;
+    const localY = (event.clientY - rect.top - miniMapOffsetY) / miniMapScale;
+    setPan({
+      x: viewport.clientWidth / 2 - localX * zoom,
+      y: viewport.clientHeight / 2 - localY * zoom,
+    });
   };
 
   const buildGenerationLayout = () => {
     const familiesByGeneration = new Map<number, FamilyLayout[]>();
     const householdByPersonId = new Map<string, HouseholdLayout>();
-    const peopleById = new Map(people.map((person) => [person.id, person]));
+    const peopleById = new Map(visiblePeople.map((person) => [person.id, person]));
 
     for (const generation of generationNumbers) {
-      const rowPeople = people.filter(
+      const rowPeople = visiblePeople.filter(
         (person) => (generations[person.id] ?? person.generation) === generation,
       );
       const rowSet = new Set(rowPeople.map((person) => person.id));
       const parentsByChild = new Map<string, string[]>();
-      for (const edge of parentChildEdges) {
+      for (const edge of visibleParentChildEdges) {
         if (!rowSet.has(edge.childId)) continue;
         const parents = parentsByChild.get(edge.childId) ?? [];
         if (!parents.includes(edge.parentId)) parents.push(edge.parentId);
@@ -407,7 +579,7 @@ export function TreeCanvas({
           };
           placed.add(person.id);
 
-          for (const union of unionEdges) {
+          for (const union of visibleUnionEdges) {
             const partnerId =
               union.partnerAId === person.id
                 ? union.partnerBId
@@ -530,6 +702,8 @@ export function TreeCanvas({
     const isRoot = person.id === rootPersonId;
     const isInPath = highlightedPathIds.has(person.id);
     const isDimmed = hasActiveFilter && !matchingFilterIds.has(person.id);
+    const hasChildren = parentChildEdges.some((edge) => edge.parentId === person.id);
+    const isCollapsed = collapsedPersonIds.has(person.id);
     const lineageClass = bloodlineIds.has(person.id)
       ? 'is-blood-relative'
       : inLawIds.has(person.id)
@@ -569,6 +743,24 @@ export function TreeCanvas({
           </span>
         </button>
         <div className="person-node__actions">
+          {hasChildren && (
+            <button
+              type="button"
+              title={isCollapsed ? 'Mở rộng nhánh con cháu' : 'Thu gọn nhánh con cháu'}
+              aria-label={`${isCollapsed ? 'Mở rộng' : 'Thu gọn'} nhánh của ${person.fullName}`}
+              aria-expanded={!isCollapsed}
+              onClick={() =>
+                setCollapsedPersonIds((previous) => {
+                  const next = new Set(previous);
+                  if (next.has(person.id)) next.delete(person.id);
+                  else next.add(person.id);
+                  return next;
+                })
+              }
+            >
+              {isCollapsed ? '+' : '−'}
+            </button>
+          )}
           <button
             type="button"
             title="Thêm người thân vào nhánh này"
@@ -592,7 +784,7 @@ export function TreeCanvas({
     );
   };
 
-  if (people.length === 0) {
+  if (visiblePeople.length === 0) {
     return (
       <div className="tree-stage tree-stage--empty">
         <p>Chưa có thành viên nào trong nhánh gốc hiện tại.</p>
@@ -762,6 +954,37 @@ export function TreeCanvas({
       </div>
 
       <div className="tree-hint">Kéo để di chuyển · {Math.round(zoom * 100)}%</div>
+      {miniMapNodes.length > 0 && (
+        <button
+          type="button"
+          className="tree-minimap"
+          aria-label="Bản đồ thu nhỏ cây gia phả; nhấn để di chuyển khung nhìn"
+          title="Nhấn vào bản đồ để di chuyển khung nhìn"
+          onClick={handleMiniMapClick}
+        >
+          <svg width={miniMapWidth} height={miniMapHeight} aria-hidden="true">
+            <rect x="0" y="0" width={miniMapWidth} height={miniMapHeight} rx="4" className="tree-minimap__paper" />
+            {miniMapNodes.map((node) => (
+              <rect
+                key={node.id}
+                x={miniMapOffsetX + node.x * miniMapScale}
+                y={miniMapOffsetY + node.y * miniMapScale}
+                width={Math.max(2, node.width * miniMapScale)}
+                height={Math.max(2, node.height * miniMapScale)}
+                rx="1"
+                className="tree-minimap__node"
+              />
+            ))}
+            <rect
+              x={miniMapViewport.x}
+              y={miniMapViewport.y}
+              width={Math.max(3, miniMapViewport.width)}
+              height={Math.max(3, miniMapViewport.height)}
+              className="tree-minimap__viewport"
+            />
+          </svg>
+        </button>
+      )}
       <div className="tree-controls" aria-label="Điều khiển phóng to thu nhỏ">
         <button
           type="button"
@@ -775,17 +998,33 @@ export function TreeCanvas({
           type="button"
           title="Thu nhỏ"
           aria-label="Thu nhỏ"
-          onClick={() => handleZoom(Math.max(0.55, Number((zoom - 0.15).toFixed(2))))}
+          onClick={() => handleZoom(Math.max(0.04, Number((zoom - 0.15).toFixed(2))))}
         >
           −
         </button>
         <button
           type="button"
-          title="Đưa về mặc định"
-          aria-label="Đưa cây về mặc định"
+          title="Vừa khít toàn bộ cây trong khung"
+          aria-label="Vừa khít toàn bộ cây trong khung"
+          onClick={handleFitTree}
+        >
+          ▣
+        </button>
+        <button
+          type="button"
+          title="Tập trung vào người đang chọn"
+          aria-label="Tập trung vào người đang chọn"
           onClick={handleResetView}
         >
           ⌖
+        </button>
+        <button
+          type="button"
+          title="Tập trung vào người gốc"
+          aria-label="Tập trung vào người gốc"
+          onClick={() => centerPersonAtZoom(rootPersonId, zoom)}
+        >
+          ◎
         </button>
       </div>
     </div>

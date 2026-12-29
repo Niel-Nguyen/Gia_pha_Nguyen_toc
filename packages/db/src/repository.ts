@@ -52,8 +52,9 @@ export interface FamilyRepository {
   listAnonymousGraves(clanId: string): Promise<AnonymousGrave[]>;
   createAnonymousGrave(
     clanId: string,
-    input: Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>,
+    input: Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'> & Partial<Pick<AnonymousGrave, 'id'>>,
   ): Promise<AnonymousGrave>;
+  restoreAnonymousGrave(clanId: string, grave: AnonymousGrave): Promise<AnonymousGrave>;
   updateAnonymousGrave(
     clanId: string,
     number: number,
@@ -253,10 +254,11 @@ export class MemoryFamilyRepository implements FamilyRepository {
 
   async createAnonymousGrave(
     clanId: string,
-    input: Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>,
+    input: Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'> & Partial<Pick<AnonymousGrave, 'id'>>,
   ): Promise<AnonymousGrave> {
     this.nextAnonymousGraveNumber += 1;
     const grave: AnonymousGrave = {
+      id: input.id ?? `grave-${crypto.randomUUID()}`,
       number: this.nextAnonymousGraveNumber,
       clanId,
       ...input,
@@ -264,6 +266,23 @@ export class MemoryFamilyRepository implements FamilyRepository {
     };
     this.anonymousGraves.set(grave.number, grave);
     return { ...grave };
+  }
+
+  async restoreAnonymousGrave(clanId: string, grave: AnonymousGrave): Promise<AnonymousGrave> {
+    if (this.anonymousGraves.has(grave.number)) {
+      throw new Error(`Anonymous grave number ${grave.number} is already in use.`);
+    }
+    if (
+      Array.from(this.anonymousGraves.values()).some(
+        (item) => item.clanId === clanId && item.id === grave.id,
+      )
+    ) {
+      throw new Error(`Anonymous grave id ${grave.id} is already in use.`);
+    }
+    const restored = { ...grave, clanId };
+    this.anonymousGraves.set(restored.number, restored);
+    this.nextAnonymousGraveNumber = Math.max(this.nextAnonymousGraveNumber, restored.number);
+    return { ...restored };
   }
 
   async updateAnonymousGrave(
@@ -663,6 +682,7 @@ export class MySqlFamilyRepository implements FamilyRepository {
     row: typeof schema.anonymousGraves.$inferSelect,
   ): AnonymousGrave {
     return {
+      id: row.id,
       number: row.number,
       clanId: row.clanId,
       burialAddress: row.burialAddress ?? undefined,
@@ -682,11 +702,12 @@ export class MySqlFamilyRepository implements FamilyRepository {
 
   async createAnonymousGrave(
     clanId: string,
-    input: Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>,
+    input: Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'> & Partial<Pick<AnonymousGrave, 'id'>>,
   ): Promise<AnonymousGrave> {
     const inserted = await this.db
       .insert(schema.anonymousGraves)
       .values({
+        id: input.id ?? `grave-${crypto.randomUUID()}`,
         clanId,
         burialAddress: input.burialAddress ?? null,
         burialMapUrl: input.burialMapUrl ?? null,
@@ -707,6 +728,18 @@ export class MySqlFamilyRepository implements FamilyRepository {
       throw new Error(`Created anonymous grave ${number} could not be reloaded.`);
     }
     return this.mapAnonymousGrave(row);
+  }
+
+  async restoreAnonymousGrave(clanId: string, grave: AnonymousGrave): Promise<AnonymousGrave> {
+    await this.db.insert(schema.anonymousGraves).values({
+      number: grave.number,
+      id: grave.id,
+      clanId,
+      burialAddress: grave.burialAddress ?? null,
+      burialMapUrl: grave.burialMapUrl ?? null,
+      createdAt: new Date(grave.createdAt),
+    });
+    return { ...grave, clanId };
   }
 
   async updateAnonymousGrave(

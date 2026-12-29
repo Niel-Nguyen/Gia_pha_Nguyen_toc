@@ -51,6 +51,7 @@ export interface Person {
 }
 
 export interface AnonymousGrave {
+  id: string;
   number: number;
   clanId: string;
   burialAddress?: string;

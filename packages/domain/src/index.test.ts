@@ -271,9 +271,34 @@ describe('data health and export/import validation', () => {
     const summary = validateImportBundle(bundle);
     expect(summary.valid).toBe(true);
     expect(summary.counts.people).toBe(samplePeopleList.length);
+    expect(summary.counts.anonymousGraves).toBe(0);
 
     const badSummary = validateImportBundle({ schemaVersion: 99 });
     expect(badSummary.valid).toBe(false);
     expect(badSummary.errors.length).toBeGreaterThan(0);
+  });
+
+  it('accepts legacy bundles without anonymous graves and validates grave identities', () => {
+    const bundle = createClanExportBundle({
+      clan: { id: 'c1', name: 'Dòng họ Nguyễn', slug: 'nguyen', createdAt: '', updatedAt: '' },
+      people: samplePeopleList,
+      parentChildEdges,
+      unionEdges,
+      anonymousGraves: [{
+        id: 'grave-original',
+        number: 7,
+        clanId: 'c1',
+        burialAddress: 'Nghĩa trang phía đông',
+        createdAt: '',
+      }],
+    });
+
+    expect(validateImportBundle(bundle).counts.anonymousGraves).toBe(1);
+    const { anonymousGraves: _removed, ...legacyBundle } = bundle;
+    expect(validateImportBundle(legacyBundle).valid).toBe(true);
+    expect(validateImportBundle({
+      ...bundle,
+      anonymousGraves: [{ ...bundle.anonymousGraves?.[0], id: '', number: 0 }],
+    }).valid).toBe(false);
   });
 });
