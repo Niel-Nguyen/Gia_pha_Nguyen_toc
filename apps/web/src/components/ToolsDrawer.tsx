@@ -26,7 +26,7 @@ interface ToolsDrawerProps {
   revisions: Revision[];
   canUndo: boolean;
   onUndoLatest: () => void;
-  onImportApply: (bundle: ClanExportBundle) => void;
+  onImportApply: (bundle: ClanExportBundle) => void | Promise<void>;
   onFocusPerson: (id: string) => void;
   onClose: () => void;
 }
@@ -50,6 +50,7 @@ export function ToolsDrawer({
   const [importText, setImportText] = useState('');
   const [dryRun, setDryRun] = useState<ImportDryRunSummary | null>(null);
   const [importMessage, setImportMessage] = useState('');
+  const [importError, setImportError] = useState('');
 
   const healthIssues = checkDataHealth(people, parentChildEdges, unionEdges);
 
@@ -85,16 +86,21 @@ export function ToolsDrawer({
     }
   };
 
-  const handleApplyImport = () => {
+  const handleApplyImport = async () => {
     try {
       const parsed = JSON.parse(importText) as ClanExportBundle;
       const summary = validateImportBundle(parsed);
       setDryRun(summary);
-      if (!summary.valid) return;
-      onImportApply(parsed);
+      if (!summary.valid) {
+        setImportError('');
+        return;
+      }
+      await onImportApply(parsed);
+      setImportError('');
       setImportMessage(`Đã import thành công ${summary.counts.people} thành viên.`);
-    } catch {
-      setImportMessage('Không thể đọc dữ liệu JSON.');
+    } catch (error) {
+      setImportMessage('');
+      setImportError(error instanceof Error ? error.message : 'Không thể import dữ liệu JSON.');
     }
   };
 
@@ -107,6 +113,7 @@ export function ToolsDrawer({
         setImportText(reader.result);
         setDryRun(null);
         setImportMessage('');
+        setImportError('');
       }
     };
     reader.readAsText(file);
@@ -263,6 +270,7 @@ export function ToolsDrawer({
                 onChange={(e) => {
                   setImportText(e.target.value);
                   setDryRun(null);
+                  setImportError('');
                 }}
               />
               <div className="export-actions">
@@ -295,6 +303,7 @@ export function ToolsDrawer({
                 </div>
               )}
               {importMessage && <p className="success-copy">{importMessage}</p>}
+              {importError && <p className="form-error" role="alert">{importError}</p>}
             </div>
           </div>
         )}

@@ -83,6 +83,8 @@ export const people = mysqlTable(
     birthPlace: varchar('birth_place', { length: 255 }),
     deathPlace: varchar('death_place', { length: 255 }),
     avatarUrl: text('avatar_url'),
+    burialAddress: text('burial_address'),
+    burialMapUrl: text('burial_map_url'),
     bio: text('bio'),
     generation: int('generation').notNull().default(1),
     branch: varchar('branch', { length: 120 }).notNull().default('Chi trưởng'),
@@ -210,6 +212,20 @@ export const media = mysqlTable(
   ],
 );
 
+export const anonymousGraves = mysqlTable(
+  'anonymous_graves',
+  {
+    number: int('number').autoincrement().primaryKey(),
+    clanId: varchar('clan_id', { length: 64 })
+      .notNull()
+      .references(() => clans.id, { onDelete: 'cascade' }),
+    burialAddress: text('burial_address'),
+    burialMapUrl: text('burial_map_url'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('anonymous_graves_clan_idx').on(table.clanId, table.number)],
+);
+
 export const revisions = mysqlTable(
   'revisions',
   {
@@ -224,6 +240,7 @@ export const revisions = mysqlTable(
       'union',
       'event',
       'media',
+      'anonymous_grave',
     ]).notNull(),
     entityId: varchar('entity_id', { length: 64 }).notNull(),
     action: mysqlEnum('action', ['create', 'update', 'delete', 'import', 'undo']).notNull(),

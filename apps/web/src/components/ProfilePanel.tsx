@@ -1,6 +1,12 @@
 import { useState } from 'react';
 import type { EventType, FamilyEvent, Person } from '@giapha/domain';
-import { formatGender, formatLifeSpan, formatLivingStatus, getInitials } from '../utils';
+import {
+  formatGender,
+  formatLifeSpan,
+  formatLivingStatus,
+  getInitials,
+  isGoogleMapsUrl,
+} from '../utils';
 
 export interface LinkedRelative {
   edgeId: string;
@@ -84,6 +90,14 @@ export function ProfilePanel({
     setEventFormOpen(false);
   };
 
+  const savedBurialMapUrl =
+    person.burialMapUrl && isGoogleMapsUrl(person.burialMapUrl) ? person.burialMapUrl : '';
+  const burialMapUrl =
+    savedBurialMapUrl ||
+    (person.burialAddress
+      ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(person.burialAddress)}`
+      : '');
+
   const renderGroup = (title: string, list: LinkedRelative[]) => (
     <div className="relation-group">
       <div className="section-heading">
@@ -100,7 +114,13 @@ export function ProfilePanel({
               type="button"
               onClick={() => onSelectPerson(rel.person.id)}
             >
-              <span className="relation-avatar">{getInitials(rel.person.fullName)}</span>
+              <span className="relation-avatar">
+                {rel.person.avatarUrl ? (
+                  <img src={rel.person.avatarUrl} alt="" />
+                ) : (
+                  getInitials(rel.person.fullName)
+                )}
+              </span>
               <span className="relation-item__copy">
                 <strong>{rel.person.fullName}</strong>
                 <small>
@@ -147,7 +167,9 @@ export function ProfilePanel({
         </div>
 
         <div className="profile-hero">
-          <div className="profile-avatar">{getInitials(person.fullName)}</div>
+          <div className="profile-avatar">
+            {person.avatarUrl ? <img src={person.avatarUrl} alt="" /> : getInitials(person.fullName)}
+          </div>
           <div>
             <h3>{person.fullName}</h3>
             {person.nickname && <p className="nickname">Tên thường gọi: {person.nickname}</p>}
@@ -200,6 +222,34 @@ export function ProfilePanel({
           )}
         </div>
 
+        {person.livingStatus === 'deceased' && (
+          <section className="burial-card" aria-label="Thông tin mộ phần">
+            <div className="section-heading">
+              <h4>Mộ phần</h4>
+              <span aria-hidden="true">⌖</span>
+            </div>
+            {person.burialAddress ? (
+              <p>{person.burialAddress}</p>
+            ) : (
+              <p className="muted-copy">Chưa có địa chỉ mộ phần.</p>
+            )}
+            {burialMapUrl && (
+              <a href={burialMapUrl} target="_blank" rel="noreferrer">
+                Mở vị trí trên Google Maps ↗
+              </a>
+            )}
+            {!person.burialAddress && !savedBurialMapUrl && (
+              <button
+                className="link-button"
+                type="button"
+                onClick={() => onEdit(person)}
+              >
+                Thêm địa chỉ mộ phần
+              </button>
+            )}
+          </section>
+        )}
+
         {confirmRemove && (
           <div className="confirm-box" role="alertdialog" aria-label="Xác nhận gỡ quan hệ">
             <p>
@@ -236,7 +286,7 @@ export function ProfilePanel({
             <dd>{formatGender(person.gender)}</dd>
           </div>
           <div>
-            <dt>Năm sinh / mất</dt>
+            <dt>Ngày sinh / mất</dt>
             <dd>{formatLifeSpan(person)}</dd>
           </div>
           {person.birthPlace && (

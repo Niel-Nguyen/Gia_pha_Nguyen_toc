@@ -102,7 +102,11 @@ export function KinshipDrawer({
                   <li key={`${step.fromId}-${step.toId}-${index}`}>
                     <button type="button" onClick={() => onFocusPerson(step.toId)}>
                       <span className="relation-avatar">
-                        {getInitials(target?.fullName ?? '?')}
+                        {target?.avatarUrl ? (
+                          <img src={target.avatarUrl} alt="" />
+                        ) : (
+                          getInitials(target?.fullName ?? '?')
+                        )}
                       </span>
                       <span>
                         <strong>{target?.fullName ?? step.toId}</strong>

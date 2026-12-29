@@ -1,4 +1,4 @@
-import type { Gender, LivingStatus, Person } from '@giapha/domain';
+import { formatGenealogyDate, type Gender, type LivingStatus, type Person } from '@giapha/domain';
 
 export function getInitials(name: string): string {
   return name
@@ -12,9 +12,11 @@ export function getInitials(name: string): string {
 
 export function formatLifeSpan(person: Person): string {
   if (person.isRedacted) return 'Riêng tư';
-  if (person.birthYear && person.deathYear) return `${person.birthYear} – ${person.deathYear}`;
-  if (person.birthYear) return person.livingStatus === 'living' ? `Sinh ${person.birthYear}` : `${person.birthYear} – ?`;
-  if (person.deathYear) return `? – ${person.deathYear}`;
+  const birth = formatGenealogyDate(person.birthDate, person.birthYear);
+  const death = formatGenealogyDate(person.deathDate, person.deathYear);
+  if (birth && death) return `${birth} – ${death}`;
+  if (birth) return person.livingStatus === 'living' ? `Sinh ${birth}` : `${birth} – ?`;
+  if (death) return `? – ${death}`;
   return person.livingStatus === 'living' ? 'Còn sống' : 'Chưa rõ năm';
 }
 
@@ -39,6 +41,24 @@ export function formatLivingStatus(status: LivingStatus): string {
       return 'Đã mất';
     default:
       return 'Chưa rõ';
+  }
+}
+
+export function isGoogleMapsUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const hostname = url.hostname.toLowerCase();
+    return (
+      url.protocol === 'https:' &&
+      !url.username &&
+      !url.password &&
+      (hostname === 'google.com' ||
+        hostname.endsWith('.google.com') ||
+        hostname === 'goo.gl' ||
+        hostname === 'maps.app.goo.gl')
+    );
+  } catch {
+    return false;
   }
 }
 

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   findKinshipPath,
   projectSubgraphByRoot,
+  type AnonymousGrave,
   type Clan,
   type ClanExportBundle,
   type EventType,
@@ -12,7 +13,26 @@ import {
   type Revision,
   type UnionEdge,
 } from '@giapha/domain';
-import { fetchSessionInfo, type SessionInfo } from './api';
+import {
+  checkLocalDevAuth,
+  createAnonymousGrave as createAnonymousGraveApi,
+  createEvent as createEventApi,
+  createPerson as createPersonApi,
+  createRelationship as createRelationshipApi,
+  deleteAnonymousGrave as deleteAnonymousGraveApi,
+  deleteRelationship as deleteRelationshipApi,
+  endLocalDevSession,
+  fetchClanExport,
+  fetchAnonymousGraves,
+  fetchRevisions,
+  fetchSessionInfo,
+  importClanBundle,
+  startLocalDevSession,
+  undoLatestRevision,
+  updateAnonymousGrave as updateAnonymousGraveApi,
+  updatePerson as updatePersonApi,
+  type SessionInfo,
+} from './api';
 import {
   sampleClan,
   sampleEvents,
@@ -22,6 +42,7 @@ import {
   sampleUnionEdges,
 } from './data';
 import { KinshipDrawer } from './components/KinshipDrawer';
+import { AnonymousGravesPage } from './components/AnonymousGravesPage';
 import { LoginView } from './components/LoginView';
 import { PersonModal, type ModalMode } from './components/PersonModal';
 import { ProfilePanel, type LinkedRelative } from './components/ProfilePanel';
@@ -33,11 +54,13 @@ type RouteState =
   | { view: 'tree' }
   | { view: 'login' }
   | { view: 'person'; personId: string }
-  | { view: 'kinship' };
+  | { view: 'kinship' }
+  | { view: 'anonymous_graves' };
 
 function parseLocation(pathname: string): RouteState {
   if (pathname === '/login') return { view: 'login' };
   if (pathname === '/kinship') return { view: 'kinship' };
+  if (pathname === '/graves') return { view: 'anonymous_graves' };
   const personMatch = pathname.match(/^\/people\/([^/]+)$/);
   if (personMatch) return { view: 'person', personId: decodeURIComponent(personMatch[1]!) };
   return { view: 'tree' };
@@ -55,9 +78,9 @@ export function App() {
   const [unionEdges, setUnionEdges] = useState<UnionEdge[]>(sampleUnionEdges);
   const [events, setEvents] = useState<FamilyEvent[]>(sampleEvents);
   const [revisions, setRevisions] = useState<Revision[]>(sampleRevisions);
+  const [anonymousGraves, setAnonymousGraves] = useState<AnonymousGrave[]>([]);
 
   const [rootPersonId, setRootPersonId] = useState('p1');
-  const [maxGenerations, setMaxGenerations] = useState(5);
   const [selectedPersonId, setSelectedPersonId] = useState('p7');
   const [mobileProfileOpen, setMobileProfileOpen] = useState(false);
 
@@ -72,12 +95,51 @@ export function App() {
   const [kinshipToId, setKinshipToId] = useState('p5');
   const [toast, setToast] = useState<string | null>(null);
   const [session, setSession] = useState<SessionInfo | null>(null);
+  const [localAuthAvailable, setLocalAuthAvailable] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [apiBacked, setApiBacked] = useState(false);
+
+  const refreshFromApi = async () => {
+    const [bundle, nextRevisions, nextAnonymousGraves] = await Promise.all([
+      fetchClanExport(sampleClan.id),
+      fetchRevisions(sampleClan.id),
+      fetchAnonymousGraves(sampleClan.id),
+    ]);
+    setClan(bundle.clan);
+    setPeople(bundle.people);
+    setParentChildEdges(bundle.parentChildEdges);
+    setUnionEdges(bundle.unionEdges);
+    setEvents(bundle.events);
+    setRevisions(nextRevisions);
+    setAnonymousGraves(nextAnonymousGraves);
+    setApiBacked(true);
+  };
 
   useEffect(() => {
     let active = true;
-    fetchSessionInfo().then((info) => {
-      if (active && info) setSession(info);
-    });
+    void (async () => {
+      let localEnabled = false;
+      try {
+        localEnabled = await checkLocalDevAuth();
+      } catch (error) {
+        if (active) {
+          setToast(error instanceof Error ? error.message : 'Không kiểm tra được đăng nhập local.');
+        }
+      }
+      const info = await fetchSessionInfo();
+      if (!active) return;
+      setLocalAuthAvailable(localEnabled);
+      if (!info) return;
+      setSession(info);
+      try {
+        await refreshFromApi();
+      } catch (error) {
+        if (active) {
+          setToast(error instanceof Error ? error.message : 'Không tải được dữ liệu từ máy chủ.');
+        }
+      }
+    })();
     return () => {
       active = false;
     };
@@ -109,6 +171,47 @@ export function App() {
   }, [toast]);
 
   const showToast = (message: string) => setToast(message);
+
+  const handleLocalLogin = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await startLocalDevSession();
+      const info = await fetchSessionInfo();
+      if (!info) throw new Error('Đăng nhập xong nhưng không lấy được phiên làm việc.');
+      setSession(info);
+      await refreshFromApi();
+      navigate('/');
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Không thể đăng nhập local.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLocalLogout = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      await endLocalDevSession();
+      setSession(null);
+      setApiBacked(false);
+      setClan(sampleClan);
+      setPeople(samplePeople);
+      setParentChildEdges(sampleParentChildEdges);
+      setUnionEdges(sampleUnionEdges);
+      setEvents(sampleEvents);
+      setRevisions(sampleRevisions);
+      setAnonymousGraves([]);
+      navigate('/');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Không thể đăng xuất local.';
+      setAuthError(message);
+      showToast(message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   const appendRevision = (
     entityType: Revision['entityType'],
@@ -144,9 +247,8 @@ export function App() {
   );
 
   const projection = useMemo(
-    () =>
-      projectSubgraphByRoot(rootPersonId, people, parentChildEdges, unionEdges, maxGenerations),
-    [maxGenerations, parentChildEdges, people, rootPersonId, unionEdges],
+    () => projectSubgraphByRoot(rootPersonId, people, parentChildEdges, unionEdges, people.length),
+    [parentChildEdges, people, rootPersonId, unionEdges],
   );
 
   const hasActiveFilter =
@@ -185,6 +287,14 @@ export function App() {
 
   const peopleById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
   const selectedPerson = peopleById.get(selectedPersonId) ?? people[0] ?? null;
+  const canEditGraves = Boolean(
+    session?.memberships.some(
+      (membership) =>
+        membership.clanId === clan.id &&
+        membership.status === 'active' &&
+        (membership.role === 'admin' || membership.role === 'editor'),
+    ),
+  );
 
   const selectedParents = useMemo<LinkedRelative[]>(() => {
     if (!selectedPerson) return [];
@@ -257,7 +367,21 @@ export function App() {
     showToast(`Đã đặt "${person?.fullName ?? personId}" làm nút gốc.`);
   };
 
-  const handleSavePerson = (person: Person, isNew: boolean) => {
+  const handleSavePerson = async (person: Person, isNew: boolean) => {
+    if (session) {
+      try {
+        const saved = isNew
+          ? await createPersonApi({ ...person, clanId: clan.id })
+          : await updatePersonApi({ ...person, clanId: clan.id });
+        await refreshFromApi();
+        setSelectedPersonId(saved.id);
+        showToast(isNew ? `Đã thêm ${saved.fullName} vào MySQL.` : `Đã cập nhật ${saved.fullName}.`);
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Không thể lưu thành viên.');
+      }
+      return;
+    }
+
     if (isNew) {
       setPeople((prev) => [...prev, person]);
       setSelectedPersonId(person.id);
@@ -278,12 +402,91 @@ export function App() {
     }
   };
 
-  const handleAddRelation = (payload: {
+  const handleCreateAnonymousGrave = async (
+    input: Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>,
+  ) => {
+    if (!session) throw new Error('Đăng nhập để lưu mộ vô danh vào MySQL.');
+    const grave = await createAnonymousGraveApi(clan.id, input);
+    setAnonymousGraves((previous) => [...previous, grave].sort((a, b) => a.number - b.number));
+    showToast(`Đã lưu Vô danh ${grave.number}.`);
+  };
+
+  const handleUpdateAnonymousGrave = async (
+    number: number,
+    input: Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>,
+  ) => {
+    if (!session) throw new Error('Đăng nhập để chỉnh sửa mộ vô danh.');
+    const grave = await updateAnonymousGraveApi(clan.id, number, input);
+    setAnonymousGraves((previous) =>
+      previous.map((item) => (item.number === number ? grave : item)),
+    );
+    showToast(`Đã cập nhật Vô danh ${number}.`);
+  };
+
+  const handleDeleteAnonymousGrave = async (number: number) => {
+    if (!session) throw new Error('Đăng nhập để xóa mộ vô danh.');
+    await deleteAnonymousGraveApi(clan.id, number);
+    setAnonymousGraves((previous) => previous.filter((grave) => grave.number !== number));
+    showToast(`Đã xóa Vô danh ${number}.`);
+  };
+
+  const handleAddRelation = async (payload: {
     relationKind: 'parent' | 'child' | 'spouse';
     anchorPersonId: string;
     targetPersonId: string;
     newPerson?: Person;
   }) => {
+    if (session) {
+      let targetPersonId = payload.targetPersonId;
+      try {
+        if (payload.newPerson) {
+          const createdPerson = await createPersonApi({ ...payload.newPerson, clanId: clan.id });
+          targetPersonId = createdPerson.id;
+        }
+
+        if (payload.relationKind === 'parent') {
+          await createRelationshipApi(clan.id, {
+            kind: 'parent_child',
+            parentId: targetPersonId,
+            childId: payload.anchorPersonId,
+          });
+        } else if (payload.relationKind === 'child') {
+          await createRelationshipApi(clan.id, {
+            kind: 'parent_child',
+            parentId: payload.anchorPersonId,
+            childId: targetPersonId,
+          });
+        } else {
+          await createRelationshipApi(clan.id, {
+            kind: 'union',
+            partnerAId: payload.anchorPersonId,
+            partnerBId: targetPersonId,
+          });
+        }
+
+        await refreshFromApi();
+        if (payload.relationKind === 'parent' && rootPersonId === payload.anchorPersonId) {
+          setRootPersonId(targetPersonId);
+        }
+        setSelectedPersonId(targetPersonId);
+        showToast('Đã lưu thành viên và quan hệ vào MySQL.');
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Không thể lưu quan hệ.';
+        try {
+          await refreshFromApi();
+        } catch (refreshError) {
+          const refreshMessage =
+            refreshError instanceof Error ? refreshError.message : 'lỗi không xác định';
+          showToast(`${message} Đồng bộ lại cũng thất bại: ${refreshMessage}`);
+          return;
+        }
+        showToast(
+          `${message}${payload.newPerson ? ' Nếu người đã được tạo, hãy kiểm tra hồ sơ trước khi thử lại.' : ''}`,
+        );
+      }
+      return;
+    }
+
     if (payload.newPerson) {
       setPeople((prev) => [...prev, payload.newPerson!]);
       appendRevision(
@@ -335,7 +538,18 @@ export function App() {
     showToast('Đã thêm quan hệ mới vào cây gia phả.');
   };
 
-  const handleRemoveRelation = (rel: LinkedRelative) => {
+  const handleRemoveRelation = async (rel: LinkedRelative) => {
+    if (session) {
+      try {
+        await deleteRelationshipApi(clan.id, rel.edgeId);
+        await refreshFromApi();
+        showToast(`Đã gỡ quan hệ với ${rel.person.fullName}.`);
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Không thể gỡ quan hệ.');
+      }
+      return;
+    }
+
     if (rel.edgeKind === 'parent_child') {
       const removed = parentChildEdges.find(
         (e) => (e.id ?? `pc-${e.parentId}-${e.childId}`) === rel.edgeId,
@@ -368,7 +582,7 @@ export function App() {
     showToast(`Đã gỡ quan hệ với ${rel.person.fullName}.`);
   };
 
-  const handleAddEvent = (input: {
+  const handleAddEvent = async (input: {
     personId: string;
     type: EventType;
     title: string;
@@ -376,6 +590,17 @@ export function App() {
     place?: string;
     description?: string;
   }) => {
+    if (session) {
+      try {
+        const created = await createEventApi(clan.id, input);
+        await refreshFromApi();
+        showToast(`Đã lưu sự kiện "${created.title}" vào MySQL.`);
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Không thể lưu sự kiện.');
+      }
+      return;
+    }
+
     const person = peopleById.get(input.personId);
     const created: FamilyEvent = {
       id: generateClientId('ev'),
@@ -419,15 +644,27 @@ export function App() {
           (r.action === 'create' || r.action === 'update' || r.action === 'delete') &&
           (r.entityType === 'person' ||
             r.entityType === 'parent_child' ||
-            r.entityType === 'union' ||
-            r.entityType === 'event'),
+          r.entityType === 'union' ||
+          (!session && r.entityType === 'event')),
       ) ?? null,
-    [revisions, undoneIds],
+    [revisions, session, undoneIds],
   );
 
   const handleUndoLatest = () => {
     const target = latestReversibleRevision;
     if (!target) return;
+    if (session) {
+      void (async () => {
+        try {
+          await undoLatestRevision(clan.id);
+          await refreshFromApi();
+          showToast('Đã hoàn tác thay đổi trong MySQL.');
+        } catch (error) {
+          showToast(error instanceof Error ? error.message : 'Không thể hoàn tác thay đổi.');
+        }
+      })();
+      return;
+    }
 
     if (target.entityType === 'person') {
       if (target.action === 'create') {
@@ -478,7 +715,23 @@ export function App() {
     showToast(`Đã hoàn tác: ${target.summary ?? target.entityType}`);
   };
 
-  const handleImportApply = (bundle: ClanExportBundle) => {
+  const handleImportApply = async (bundle: ClanExportBundle) => {
+    if (session) {
+      try {
+        const result = await importClanBundle(clan.id, bundle);
+        if (!result.valid || !result.applied) {
+          throw new Error(result.errors.join(' ') || 'Import không được áp dụng.');
+        }
+        await refreshFromApi();
+        showToast(`Đã import ${result.counts.people} thành viên vào MySQL.`);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Không thể import dữ liệu.';
+        showToast(message);
+        throw new Error(message);
+      }
+      return;
+    }
+
     setClan(bundle.clan);
     setPeople(bundle.people);
     setParentChildEdges(bundle.parentChildEdges);
@@ -499,7 +752,17 @@ export function App() {
   };
 
   if (route.view === 'login') {
-    return <LoginView onBackToTree={() => navigate('/')} />;
+    return (
+      <LoginView
+        session={session}
+        localAuthAvailable={localAuthAvailable}
+        authBusy={authBusy}
+        authError={authError}
+        onBackToTree={() => navigate('/')}
+        onLocalLogin={handleLocalLogin}
+        onLocalLogout={handleLocalLogout}
+      />
+    );
   }
 
   return (
@@ -515,8 +778,18 @@ export function App() {
 
         <nav className="topbar-actions" aria-label="Điều hướng chính">
           <span className="sample-badge">
-            {session ? `Đã đăng nhập · ${session.user.displayName}` : `Dữ liệu mẫu · ${people.length} người`}
+            {apiBacked
+              ? `MySQL local · ${people.length} người`
+              : `Dữ liệu mẫu · ${people.length} người`}
           </span>
+          <button
+            className="button button--secondary button--sm"
+            type="button"
+            onClick={() => navigate('/graves')}
+            aria-current={route.view === 'anonymous_graves' ? 'page' : undefined}
+          >
+            Mộ vô danh
+          </button>
           <button
             className="button button--secondary button--sm"
             type="button"
@@ -537,15 +810,27 @@ export function App() {
           <button
             className="profile-button"
             type="button"
-            title="Thông tin đăng nhập"
-            aria-label="Trang đăng nhập"
-            onClick={() => navigate('/login')}
+            title={session?.authMode === 'local-dev' ? 'Đăng xuất local' : 'Thông tin đăng nhập'}
+            aria-label={session?.authMode === 'local-dev' ? 'Đăng xuất local' : 'Trang đăng nhập'}
+            onClick={() =>
+              session?.authMode === 'local-dev' ? void handleLocalLogout() : navigate('/login')
+            }
           >
-            {getInitials(selectedPerson?.fullName ?? 'NK')}
+            {session ? getInitials(session.user.displayName) : getInitials(selectedPerson?.fullName ?? 'NK')}
           </button>
         </nav>
       </header>
 
+      {route.view === 'anonymous_graves' ? (
+        <AnonymousGravesPage
+          graves={anonymousGraves}
+          canEdit={canEditGraves}
+          onCreate={handleCreateAnonymousGrave}
+          onUpdate={handleUpdateAnonymousGrave}
+          onDelete={handleDeleteAnonymousGrave}
+        />
+      ) : (
+        <>
       <section className="intro-row">
         <div>
           <p className="eyebrow">
@@ -634,17 +919,6 @@ export function App() {
               <option value="deceased">Đã mất</option>
             </select>
 
-            <select
-              value={String(maxGenerations)}
-              onChange={(e) => setMaxGenerations(Number(e.target.value))}
-              aria-label="Số thế hệ hiển thị từ gốc"
-              title="Số thế hệ hiển thị tính từ nút gốc"
-            >
-              <option value="2">Hiển thị 2 đời</option>
-              <option value="3">Hiển thị 3 đời</option>
-              <option value="4">Hiển thị 4 đời</option>
-              <option value="5">Hiển thị 5 đời</option>
-            </select>
           </div>
 
           {hasActiveFilter && (
@@ -697,6 +971,12 @@ export function App() {
             <span>
               <i className="legend-line legend-line--union" /> Hôn phối
             </span>
+            <span>
+              <i className="legend-card legend-card--bloodline" /> Con ruột trong nhánh
+            </span>
+            <span>
+              <i className="legend-card legend-card--in-law" /> Con dâu / con rể
+            </span>
             <span className="tree-meta__count">
               Đang hiển thị {projection.people.length}/{people.length} thành viên
             </span>
@@ -744,6 +1024,8 @@ export function App() {
           />
         </div>
       </section>
+        </>
+      )}
 
       {modalMode && (
         <PersonModal

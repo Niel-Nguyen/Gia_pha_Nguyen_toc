@@ -33,6 +33,170 @@ function cookieFor(openId: string, name: string): string {
 }
 
 describe('Gia phả API', () => {
+  it('accepts and persists a resized avatar image data URL', async () => {
+    const { app } = createTestApp();
+    const adminCookie = cookieFor('oid-avatar', 'Quản trị viên ảnh');
+    await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { cookie: adminCookie },
+    });
+
+    const avatarUrl = 'data:image/webp;base64,AAAA';
+    const updateAvatar = await app.inject({
+      method: 'PATCH',
+      url: `/api/clans/${SEED_CLAN_ID}/people/p8`,
+      headers: { cookie: adminCookie },
+      payload: { avatarUrl },
+    });
+
+    expect(updateAvatar.statusCode).toBe(200);
+    expect(updateAvatar.json().person.avatarUrl).toBe(avatarUrl);
+    await app.close();
+  });
+
+  it('accepts burial details with Google Maps links and rejects unsafe links', async () => {
+    const { app } = createTestApp();
+    const adminCookie = cookieFor('oid-burial', 'Quản trị viên mộ phần');
+    await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { cookie: adminCookie },
+    });
+
+    const updateBurial = await app.inject({
+      method: 'PATCH',
+      url: `/api/clans/${SEED_CLAN_ID}/people/p7`,
+      headers: { cookie: adminCookie },
+      payload: {
+        burialAddress: 'Nghĩa trang gia đình, Hà Nội',
+        burialMapUrl: 'https://maps.app.goo.gl/example',
+      },
+    });
+
+    expect(updateBurial.statusCode).toBe(200);
+    expect(updateBurial.json().person.burialAddress).toBe('Nghĩa trang gia đình, Hà Nội');
+    expect(updateBurial.json().person.burialMapUrl).toBe('https://maps.app.goo.gl/example');
+
+    const unsafeLink = await app.inject({
+      method: 'PATCH',
+      url: `/api/clans/${SEED_CLAN_ID}/people/p7`,
+      headers: { cookie: adminCookie },
+      payload: { burialMapUrl: 'https://google.com.example.org/maps' },
+    });
+    expect(unsafeLink.statusCode).toBe(400);
+
+    await app.close();
+  });
+
+  it('accepts partial birth and death dates and clears old values', async () => {
+    const { app } = createTestApp();
+    const adminCookie = cookieFor('oid-partial-date', 'Quản trị viên ngày tháng');
+    await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { cookie: adminCookie },
+    });
+
+    const created = await app.inject({
+      method: 'POST',
+      url: `/api/clans/${SEED_CLAN_ID}/people`,
+      headers: { cookie: adminCookie },
+      payload: {
+        fullName: 'Nguyễn Ngày Tháng',
+        gender: 'unknown',
+        livingStatus: 'deceased',
+        birthDate: '3/5/1990',
+        deathDate: '12/2020',
+        generation: 2,
+        branch: 'Chi trưởng',
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().person.birthDate).toBe('1990-05-03');
+    expect(created.json().person.birthYear).toBe(1990);
+    expect(created.json().person.deathDate).toBe('2020-12');
+    expect(created.json().person.deathYear).toBe(2020);
+
+    const cleared = await app.inject({
+      method: 'PATCH',
+      url: `/api/clans/${SEED_CLAN_ID}/people/${created.json().person.id}`,
+      headers: { cookie: adminCookie },
+      payload: { birthDate: '' },
+    });
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json().person.birthDate).toBeUndefined();
+    expect(cleared.json().person.birthYear).toBeUndefined();
+
+    const invalid = await app.inject({
+      method: 'PATCH',
+      url: `/api/clans/${SEED_CLAN_ID}/people/${created.json().person.id}`,
+      headers: { cookie: adminCookie },
+      payload: { deathDate: '31/2/2020' },
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    await app.close();
+  });
+
+  it('creates, lists, updates, and deletes anonymous graves', async () => {
+    const { app } = createTestApp();
+    const adminCookie = cookieFor('oid-anonymous-grave', 'Quản trị viên mộ vô danh');
+    await app.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { cookie: adminCookie },
+    });
+
+    const created = await app.inject({
+      method: 'POST',
+      url: `/api/clans/${SEED_CLAN_ID}/anonymous-graves`,
+      headers: { cookie: adminCookie },
+      payload: {
+        burialAddress: 'Nghĩa trang gia đình, Hà Nội',
+        burialMapUrl: 'https://maps.app.goo.gl/example',
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().grave.number).toBe(1);
+
+    const listed = await app.inject({
+      method: 'GET',
+      url: `/api/clans/${SEED_CLAN_ID}/anonymous-graves`,
+      headers: { cookie: adminCookie },
+    });
+    expect(listed.json().graves).toHaveLength(1);
+
+    const updated = await app.inject({
+      method: 'PATCH',
+      url: `/api/clans/${SEED_CLAN_ID}/anonymous-graves/1`,
+      headers: { cookie: adminCookie },
+      payload: { burialAddress: 'Nghĩa trang gia đình, khu A' },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().grave.burialAddress).toBe('Nghĩa trang gia đình, khu A');
+    expect(updated.json().grave.burialMapUrl).toBe('https://maps.app.goo.gl/example');
+
+    const clearedMap = await app.inject({
+      method: 'PATCH',
+      url: `/api/clans/${SEED_CLAN_ID}/anonymous-graves/1`,
+      headers: { cookie: adminCookie },
+      payload: { burialMapUrl: '' },
+    });
+    expect(clearedMap.statusCode).toBe(200);
+    expect(clearedMap.json().grave.burialMapUrl).toBeUndefined();
+    expect(clearedMap.json().grave.burialAddress).toBe('Nghĩa trang gia đình, khu A');
+
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: `/api/clans/${SEED_CLAN_ID}/anonymous-graves/1`,
+      headers: { cookie: adminCookie },
+    });
+    expect(deleted.statusCode).toBe(200);
+
+    await app.close();
+  });
+
   it('serves unauthenticated health check', async () => {
     const { app } = createTestApp();
     const res = await app.inject({ method: 'GET', url: '/health' });
@@ -49,6 +213,43 @@ describe('Gia phả API', () => {
     const tree = await app.inject({ method: 'GET', url: `/api/clans/${SEED_CLAN_ID}/tree` });
     expect(tree.statusCode).toBe(401);
     await app.close();
+  });
+
+  it('enables localhost development login only when explicitly configured', async () => {
+    const disabled = createTestApp().app;
+    const unavailable = await disabled.inject({ method: 'GET', url: '/api/dev/session' });
+    expect(unavailable.statusCode).toBe(404);
+    await disabled.close();
+
+    const repo = new MemoryFamilyRepository({
+      clans: [seedClan],
+      people: seedPeople,
+      parentChildEdges: seedParentChildEdges,
+      unionEdges: seedUnionEdges,
+      events: seedEvents,
+      revisions: seedRevisions,
+    });
+    const enabled = buildApp({
+      repo,
+      jwtSecret: TEST_SECRET,
+      defaultClanId: SEED_CLAN_ID,
+      enableLocalDevAuth: true,
+      logger: false,
+    });
+    const login = await enabled.inject({ method: 'POST', url: '/api/dev/session' });
+    expect(login.statusCode).toBe(200);
+    expect(login.headers['set-cookie']).toContain('HttpOnly');
+    const cookie = String(login.headers['set-cookie']).split(';')[0];
+
+    const me = await enabled.inject({
+      method: 'GET',
+      url: '/api/me',
+      headers: { cookie },
+    });
+    expect(me.statusCode).toBe(200);
+    expect(me.json().memberships[0].role).toBe('admin');
+    expect(me.json().authMode).toBe('local-dev');
+    await enabled.close();
   });
 
   it('grants admin to first user, pending to second user, and enforces role checks', async () => {

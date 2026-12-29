@@ -42,10 +42,20 @@ export interface Person {
   birthPlace?: string;
   deathPlace?: string;
   avatarUrl?: string;
+  burialAddress?: string;
+  burialMapUrl?: string;
   bio?: string;
   generation: number;
   branch: string;
   isRedacted?: boolean;
+}
+
+export interface AnonymousGrave {
+  number: number;
+  clanId: string;
+  burialAddress?: string;
+  burialMapUrl?: string;
+  createdAt: string;
 }
 
 export interface ParentChildEdge {
@@ -103,7 +113,14 @@ export interface MediaAsset {
   createdAt: string;
 }
 
-export type RevisionEntityType = 'clan' | 'person' | 'parent_child' | 'union' | 'event' | 'media';
+export type RevisionEntityType =
+  | 'clan'
+  | 'person'
+  | 'parent_child'
+  | 'union'
+  | 'event'
+  | 'media'
+  | 'anonymous_grave';
 export type RevisionAction = 'create' | 'update' | 'delete' | 'import' | 'undo';
 
 export interface Revision {

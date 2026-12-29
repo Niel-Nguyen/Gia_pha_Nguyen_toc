@@ -11,10 +11,13 @@ import {
   describeKinship,
   findKinshipPath,
   hasCycle,
+  formatGenealogyDate,
+  parseGenealogyDate,
   projectSubgraphByRoot,
   redactPersonForMembership,
   resolveKinship,
   validateImportBundle,
+  validatePersonDates,
   type FamilyEvent,
   type MediaAsset,
   type Membership,
@@ -22,6 +25,33 @@ import {
   type Person,
   type UnionEdge,
 } from './index';
+
+describe('partial genealogy dates', () => {
+  it('normalizes day, month, and year precision and rejects invalid calendar dates', () => {
+    expect(parseGenealogyDate('3/5/1990')).toEqual({ value: '1990-05-03', year: 1990 });
+    expect(parseGenealogyDate('5/1990')).toEqual({ value: '1990-05', year: 1990 });
+    expect(parseGenealogyDate('1990')).toEqual({ value: '1990', year: 1990 });
+    expect(parseGenealogyDate('31/2/1990')).toBeNull();
+    expect(formatGenealogyDate('1990-05-03')).toBe('03/05/1990');
+    expect(formatGenealogyDate('1990-05')).toBe('05/1990');
+  });
+
+  it('validates partial dates through the existing person date rules', () => {
+    expect(
+      validatePersonDates({
+        birthDate: '31/2/1990',
+        livingStatus: 'living',
+      }),
+    ).toContain('Ngày sinh');
+    expect(
+      validatePersonDates({
+        birthDate: '12/1990',
+        deathDate: '1990',
+        livingStatus: 'deceased',
+      }),
+    ).toBeNull();
+  });
+});
 
 const samplePeopleList: Person[] = [
   { id: 'grandpa', fullName: 'Nguyễn Văn Tổ', gender: 'male', livingStatus: 'deceased', birthYear: 1920, deathYear: 1995, generation: 1, branch: 'Chi trưởng' },
@@ -111,6 +141,27 @@ describe('graph invariants', () => {
     expect(ids.has('mother')).toBe(true);
     expect(ids.has('me')).toBe(true);
     expect(ids.has('child')).toBe(false);
+  });
+
+  it('projects every available generation when no generation count is supplied', () => {
+    const chain = Array.from({ length: 12 }, (_, index): Person => ({
+      id: `generation-${index + 1}`,
+      fullName: `Thành viên ${index + 1}`,
+      gender: 'unknown',
+      livingStatus: 'unknown',
+      generation: index + 1,
+      branch: 'Chi trưởng',
+    }));
+    const edges: ParentChildEdge[] = chain.slice(1).map((child, index) => ({
+      parentId: chain[index].id,
+      childId: child.id,
+      relationshipType: 'biological',
+    }));
+
+    const projection = projectSubgraphByRoot(chain[0].id, chain, edges, []);
+
+    expect(projection.people).toHaveLength(12);
+    expect(projection.generations[chain[11].id]).toBe(12);
   });
 });
 

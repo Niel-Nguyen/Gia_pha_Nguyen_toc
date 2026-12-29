@@ -1,8 +1,24 @@
+import type { SessionInfo } from '../api';
+
 interface LoginViewProps {
+  session: SessionInfo | null;
+  localAuthAvailable: boolean;
+  authBusy: boolean;
+  authError: string | null;
   onBackToTree: () => void;
+  onLocalLogin: () => void;
+  onLocalLogout: () => void;
 }
 
-export function LoginView({ onBackToTree }: LoginViewProps) {
+export function LoginView({
+  session,
+  localAuthAvailable,
+  authBusy,
+  authError,
+  onBackToTree,
+  onLocalLogin,
+  onLocalLogout,
+}: LoginViewProps) {
   return (
     <main className="login-shell">
       <div className="login-card">
@@ -15,18 +31,44 @@ export function LoginView({ onBackToTree }: LoginViewProps) {
         </div>
         <h2>Đăng nhập riêng tư</h2>
         <p className="intro-copy">
-          Dữ liệu người còn sống và tư liệu dòng họ được bảo vệ bởi phiên xác thực Manus OAuth
-          (cookie <code>webdev_app_session</code>). Hệ thống không sử dụng mật khẩu riêng và không có
-          chế độ bỏ qua xác thực.
+          Phiên đăng nhập được lưu bằng cookie HttpOnly. Đăng nhập local chỉ có trên development,
+          giới hạn ở máy này và dùng dữ liệu MySQL local.
         </p>
-        <div className="login-note">
-          <strong>Trạng thái hiện tại:</strong> Bạn đang chạy bản xem trước dữ liệu mẫu giả lập (24
-          thành viên, 5 thế hệ). Khi kết nối backend và cấu hình OAuth, thành viên đầu tiên đăng nhập
-          sẽ nhận quyền <code>admin</code>.
-        </div>
+        {session ? (
+          <div className="login-note">
+            Đang đăng nhập với tên <strong>{session.user.displayName}</strong>.
+          </div>
+        ) : (
+          <div className="login-note">
+            {localAuthAvailable
+              ? 'Chế độ development local đã bật. Tài khoản local đầu tiên nhận quyền quản trị viên.'
+              : 'Local login chưa bật. Với môi trường triển khai, hãy cấu hình Manus OAuth.'}
+          </div>
+        )}
+        {authError && <p className="form-error" role="alert">{authError}</p>}
         <div className="login-actions">
+          {!session && localAuthAvailable && (
+            <button
+              className="button button--primary"
+              type="button"
+              disabled={authBusy}
+              onClick={onLocalLogin}
+            >
+              {authBusy ? 'Đang đăng nhập...' : 'Đăng nhập local (development)'}
+            </button>
+          )}
+          {session?.authMode === 'local-dev' && (
+            <button
+              className="button button--secondary"
+              type="button"
+              disabled={authBusy}
+              onClick={onLocalLogout}
+            >
+              Đăng xuất local
+            </button>
+          )}
           <button className="button button--primary" type="button" onClick={onBackToTree}>
-            ← Quay lại cây gia phả mẫu
+            ← Quay lại cây gia phả
           </button>
         </div>
       </div>

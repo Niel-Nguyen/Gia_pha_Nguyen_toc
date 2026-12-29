@@ -15,6 +15,7 @@ import {
   validatePersonDates,
   type Clan,
   type ClanExportBundle,
+  type AnonymousGrave,
   type DataHealthIssue,
   type EventType,
   type FamilyEvent,
@@ -66,6 +67,8 @@ export interface CreatePersonInput {
   birthPlace?: string;
   deathPlace?: string;
   avatarUrl?: string;
+  burialAddress?: string;
+  burialMapUrl?: string;
   bio?: string;
   generation: number;
   branch: string;
@@ -166,7 +169,7 @@ export class FamilyService {
 
     const redacted = allPeople.map((person) => redactPersonForMembership(person, membership));
     const rootPersonId = options.rootPersonId ?? clan.rootPersonId ?? redacted[0]?.id ?? '';
-    const maxGenerations = Math.min(Math.max(options.generations ?? 5, 1), 10);
+    const maxGenerations = Math.max(options.generations ?? allPeople.length, 1);
 
     const projection = projectSubgraphByRoot(
       rootPersonId,
@@ -287,11 +290,13 @@ export class FamilyService {
         input.privacyLevel ?? (input.livingStatus === 'living' ? 'private' : 'members_only'),
       birthYear: input.birthYear,
       deathYear: input.deathYear,
-      birthDate: input.birthDate,
-      deathDate: input.deathDate,
+      birthDate: input.birthDate || undefined,
+      deathDate: input.deathDate || undefined,
       birthPlace: input.birthPlace?.trim() || undefined,
       deathPlace: input.deathPlace?.trim() || undefined,
       avatarUrl: input.avatarUrl,
+      burialAddress: input.burialAddress?.trim() || undefined,
+      burialMapUrl: input.burialMapUrl?.trim() || undefined,
       bio: input.bio?.trim() || undefined,
       generation: input.generation,
       branch: input.branch.trim(),
@@ -353,6 +358,122 @@ export class FamilyService {
     });
 
     return updated;
+  }
+
+  async listAnonymousGraves(clanId: string, actor: ActorContext): Promise<AnonymousGrave[]> {
+    this.assertActiveMember(actor, clanId);
+    return this.repo.listAnonymousGraves(clanId);
+  }
+
+  async createAnonymousGrave(
+    clanId: string,
+    actor: ActorContext,
+    input: Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>,
+  ): Promise<AnonymousGrave> {
+    this.assertEditor(actor, clanId);
+    const normalized = {
+      burialAddress: input.burialAddress?.trim() || undefined,
+      burialMapUrl: input.burialMapUrl?.trim() || undefined,
+    };
+    if (!normalized.burialAddress && !normalized.burialMapUrl) {
+      throw new ServiceError(400, 'INVALID_ANONYMOUS_GRAVE', 'Cần nhập địa chỉ hoặc liên kết Google Maps.');
+    }
+
+    const created = await this.repo.createAnonymousGrave(clanId, normalized);
+    await this.repo.createRevision(clanId, {
+      id: `rev-${crypto.randomUUID().slice(0, 12)}`,
+      clanId,
+      entityType: 'anonymous_grave',
+      entityId: String(created.number),
+      action: 'create',
+      actorUserId: actor.user.id,
+      actorName: actor.user.displayName,
+      before: null,
+      after: created as unknown as Record<string, unknown>,
+      summary: `Thêm mộ vô danh ${created.number}`,
+      createdAt: new Date().toISOString(),
+    });
+    return created;
+  }
+
+  async updateAnonymousGrave(
+    clanId: string,
+    actor: ActorContext,
+    number: number,
+    patch: Partial<Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>>,
+  ): Promise<AnonymousGrave> {
+    this.assertEditor(actor, clanId);
+    const existing = (await this.repo.listAnonymousGraves(clanId)).find(
+      (grave) => grave.number === number,
+    );
+    if (!existing) {
+      throw new ServiceError(404, 'ANONYMOUS_GRAVE_NOT_FOUND', 'Không tìm thấy mộ vô danh.');
+    }
+
+    const normalized = {
+      ...(Object.prototype.hasOwnProperty.call(patch, 'burialAddress')
+        ? { burialAddress: patch.burialAddress?.trim() || undefined }
+        : {}),
+      ...(Object.prototype.hasOwnProperty.call(patch, 'burialMapUrl')
+        ? { burialMapUrl: patch.burialMapUrl?.trim() || undefined }
+        : {}),
+    };
+    const nextAddress = Object.prototype.hasOwnProperty.call(patch, 'burialAddress')
+      ? normalized.burialAddress
+      : existing.burialAddress;
+    const nextMapUrl = Object.prototype.hasOwnProperty.call(patch, 'burialMapUrl')
+      ? normalized.burialMapUrl
+      : existing.burialMapUrl;
+    if (!nextAddress && !nextMapUrl) {
+      throw new ServiceError(400, 'INVALID_ANONYMOUS_GRAVE', 'Mộ cần có địa chỉ hoặc liên kết Google Maps.');
+    }
+
+    const updated = await this.repo.updateAnonymousGrave(clanId, number, normalized);
+    if (!updated) {
+      throw new ServiceError(404, 'ANONYMOUS_GRAVE_NOT_FOUND', 'Không tìm thấy mộ vô danh.');
+    }
+    await this.repo.createRevision(clanId, {
+      id: `rev-${crypto.randomUUID().slice(0, 12)}`,
+      clanId,
+      entityType: 'anonymous_grave',
+      entityId: String(number),
+      action: 'update',
+      actorUserId: actor.user.id,
+      actorName: actor.user.displayName,
+      before: existing as unknown as Record<string, unknown>,
+      after: updated as unknown as Record<string, unknown>,
+      summary: `Cập nhật mộ vô danh ${number}`,
+      createdAt: new Date().toISOString(),
+    });
+    return updated;
+  }
+
+  async deleteAnonymousGrave(
+    clanId: string,
+    actor: ActorContext,
+    number: number,
+  ): Promise<void> {
+    this.assertEditor(actor, clanId);
+    const existing = (await this.repo.listAnonymousGraves(clanId)).find(
+      (grave) => grave.number === number,
+    );
+    if (!existing) {
+      throw new ServiceError(404, 'ANONYMOUS_GRAVE_NOT_FOUND', 'Không tìm thấy mộ vô danh.');
+    }
+    await this.repo.deleteAnonymousGrave(clanId, number);
+    await this.repo.createRevision(clanId, {
+      id: `rev-${crypto.randomUUID().slice(0, 12)}`,
+      clanId,
+      entityType: 'anonymous_grave',
+      entityId: String(number),
+      action: 'delete',
+      actorUserId: actor.user.id,
+      actorName: actor.user.displayName,
+      before: existing as unknown as Record<string, unknown>,
+      after: null,
+      summary: `Xóa mộ vô danh ${number}`,
+      createdAt: new Date().toISOString(),
+    });
   }
 
   async createRelationship(

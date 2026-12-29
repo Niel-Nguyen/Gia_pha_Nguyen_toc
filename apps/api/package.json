@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx src/server.ts",
+    "dev": "node --env-file=../../.env --import tsx src/server.ts",
     "build": "tsc --outDir dist --noEmit false",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

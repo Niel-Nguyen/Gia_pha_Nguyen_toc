@@ -17,6 +17,11 @@ import { buildApp } from './app';
 const port = Number(process.env.PORT ?? 3001);
 const jwtSecret = process.env.MANUS_JWT_SECRET ?? '';
 const databaseUrl = process.env.DATABASE_URL ?? '';
+const enableLocalDevAuth =
+  process.env.NODE_ENV === 'development' &&
+  process.env.LOCAL_DEV_AUTH === 'true' &&
+  Boolean(jwtSecret) &&
+  Boolean(databaseUrl);
 
 async function start(): Promise<void> {
   if (!databaseUrl) {
@@ -31,7 +36,13 @@ async function start(): Promise<void> {
       events: seedEvents,
       revisions: seedRevisions,
     });
-    const app = buildApp({ repo: memoryRepo, jwtSecret, defaultClanId: SEED_CLAN_ID, logger: true });
+    const app = buildApp({
+      repo: memoryRepo,
+      jwtSecret,
+      defaultClanId: SEED_CLAN_ID,
+      enableLocalDevAuth,
+      logger: true,
+    });
     await app.listen({ host: '127.0.0.1', port });
     return;
   }
@@ -39,7 +50,13 @@ async function start(): Promise<void> {
   const pool = mysql.createPool({ uri: databaseUrl, connectionLimit: 5 });
   const db = drizzle(pool, { schema, mode: 'default' });
   const repo = new MySqlFamilyRepository(db);
-  const app = buildApp({ repo, jwtSecret, defaultClanId: SEED_CLAN_ID, logger: true });
+  const app = buildApp({
+    repo,
+    jwtSecret,
+    defaultClanId: SEED_CLAN_ID,
+    enableLocalDevAuth,
+    logger: true,
+  });
 
   await app.listen({ host: '127.0.0.1', port });
 }

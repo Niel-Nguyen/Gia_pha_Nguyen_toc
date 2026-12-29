@@ -1,6 +1,7 @@
 import { and, desc, eq, or } from 'drizzle-orm';
 import type { MySql2Database } from 'drizzle-orm/mysql2';
 import type {
+  AnonymousGrave,
   Clan,
   FamilyEvent,
   MediaAsset,
@@ -47,6 +48,19 @@ export interface FamilyRepository {
   updatePerson(clanId: string, personId: string, patch: Partial<Person>): Promise<Person | null>;
   deletePerson(clanId: string, personId: string): Promise<boolean>;
 
+  // Anonymous graves
+  listAnonymousGraves(clanId: string): Promise<AnonymousGrave[]>;
+  createAnonymousGrave(
+    clanId: string,
+    input: Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>,
+  ): Promise<AnonymousGrave>;
+  updateAnonymousGrave(
+    clanId: string,
+    number: number,
+    patch: Partial<Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>>,
+  ): Promise<AnonymousGrave | null>;
+  deleteAnonymousGrave(clanId: string, number: number): Promise<boolean>;
+
   // Relationships
   listParentChildEdges(clanId: string): Promise<ParentChildEdge[]>;
   createParentChildEdge(clanId: string, edge: ParentChildEdge & { id: string }): Promise<ParentChildEdge & { id: string }>;
@@ -76,6 +90,8 @@ export class MemoryFamilyRepository implements FamilyRepository {
   private clans = new Map<string, Clan>();
   private memberships = new Map<string, Membership>();
   private people = new Map<string, Person>();
+  private anonymousGraves = new Map<number, AnonymousGrave>();
+  private nextAnonymousGraveNumber = 0;
   private parentChild = new Map<string, ParentChildEdge & { id: string; clanId: string }>();
   private unions = new Map<string, UnionEdge & { clanId: string }>();
   private events = new Map<string, FamilyEvent>();
@@ -92,11 +108,16 @@ export class MemoryFamilyRepository implements FamilyRepository {
     revisions?: Revision[];
     memberships?: Membership[];
     users?: UserRecord[];
+    anonymousGraves?: AnonymousGrave[];
   }) {
     for (const u of initial?.users ?? []) this.users.set(u.id, u);
     for (const c of initial?.clans ?? []) this.clans.set(c.id, c);
     for (const m of initial?.memberships ?? []) this.memberships.set(m.id, m);
     for (const p of initial?.people ?? []) this.people.set(p.id, { ...p });
+    for (const grave of initial?.anonymousGraves ?? []) {
+      this.anonymousGraves.set(grave.number, { ...grave });
+      this.nextAnonymousGraveNumber = Math.max(this.nextAnonymousGraveNumber, grave.number);
+    }
     for (const pc of initial?.parentChildEdges ?? []) {
       const id = pc.id ?? `pc-${pc.parentId}-${pc.childId}`;
       const clanId = pc.clanId ?? initial?.clans?.[0]?.id ?? 'clan-default';
@@ -220,6 +241,47 @@ export class MemoryFamilyRepository implements FamilyRepository {
         this.unions.delete(id);
       }
     }
+    return true;
+  }
+
+  async listAnonymousGraves(clanId: string): Promise<AnonymousGrave[]> {
+    return Array.from(this.anonymousGraves.values())
+      .filter((grave) => grave.clanId === clanId)
+      .sort((a, b) => a.number - b.number)
+      .map((grave) => ({ ...grave }));
+  }
+
+  async createAnonymousGrave(
+    clanId: string,
+    input: Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>,
+  ): Promise<AnonymousGrave> {
+    this.nextAnonymousGraveNumber += 1;
+    const grave: AnonymousGrave = {
+      number: this.nextAnonymousGraveNumber,
+      clanId,
+      ...input,
+      createdAt: new Date().toISOString(),
+    };
+    this.anonymousGraves.set(grave.number, grave);
+    return { ...grave };
+  }
+
+  async updateAnonymousGrave(
+    clanId: string,
+    number: number,
+    patch: Partial<Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>>,
+  ): Promise<AnonymousGrave | null> {
+    const existing = this.anonymousGraves.get(number);
+    if (!existing || existing.clanId !== clanId) return null;
+    const updated = { ...existing, ...patch };
+    this.anonymousGraves.set(number, updated);
+    return { ...updated };
+  }
+
+  async deleteAnonymousGrave(clanId: string, number: number): Promise<boolean> {
+    const existing = this.anonymousGraves.get(number);
+    if (!existing || existing.clanId !== clanId) return false;
+    this.anonymousGraves.delete(number);
     return true;
   }
 
@@ -487,6 +549,8 @@ export class MySqlFamilyRepository implements FamilyRepository {
       birthPlace: row.birthPlace ?? undefined,
       deathPlace: row.deathPlace ?? undefined,
       avatarUrl: row.avatarUrl ?? undefined,
+      burialAddress: row.burialAddress ?? undefined,
+      burialMapUrl: row.burialMapUrl ?? undefined,
       bio: row.bio ?? undefined,
       generation: row.generation,
       branch: row.branch,
@@ -526,6 +590,8 @@ export class MySqlFamilyRepository implements FamilyRepository {
       birthPlace: person.birthPlace ?? null,
       deathPlace: person.deathPlace ?? null,
       avatarUrl: person.avatarUrl ?? null,
+      burialAddress: person.burialAddress ?? null,
+      burialMapUrl: person.burialMapUrl ?? null,
       bio: person.bio ?? null,
       generation: person.generation,
       branch: person.branch,
@@ -552,6 +618,8 @@ export class MySqlFamilyRepository implements FamilyRepository {
         birthPlace: next.birthPlace ?? null,
         deathPlace: next.deathPlace ?? null,
         avatarUrl: next.avatarUrl ?? null,
+        burialAddress: next.burialAddress ?? null,
+        burialMapUrl: next.burialMapUrl ?? null,
         bio: next.bio ?? null,
         generation: next.generation,
         branch: next.branch,
@@ -588,6 +656,96 @@ export class MySqlFamilyRepository implements FamilyRepository {
     await this.db
       .delete(schema.people)
       .where(and(eq(schema.people.clanId, clanId), eq(schema.people.id, personId)));
+    return true;
+  }
+
+  private mapAnonymousGrave(
+    row: typeof schema.anonymousGraves.$inferSelect,
+  ): AnonymousGrave {
+    return {
+      number: row.number,
+      clanId: row.clanId,
+      burialAddress: row.burialAddress ?? undefined,
+      burialMapUrl: row.burialMapUrl ?? undefined,
+      createdAt: toIso(row.createdAt),
+    };
+  }
+
+  async listAnonymousGraves(clanId: string): Promise<AnonymousGrave[]> {
+    const rows = await this.db
+      .select()
+      .from(schema.anonymousGraves)
+      .where(eq(schema.anonymousGraves.clanId, clanId))
+      .orderBy(schema.anonymousGraves.number);
+    return rows.map((row) => this.mapAnonymousGrave(row));
+  }
+
+  async createAnonymousGrave(
+    clanId: string,
+    input: Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>,
+  ): Promise<AnonymousGrave> {
+    const inserted = await this.db
+      .insert(schema.anonymousGraves)
+      .values({
+        clanId,
+        burialAddress: input.burialAddress ?? null,
+        burialMapUrl: input.burialMapUrl ?? null,
+      })
+      .$returningId();
+    const number = inserted[0]?.number;
+    if (number === undefined) {
+      throw new Error('MySQL did not return the new anonymous grave number.');
+    }
+
+    const rows = await this.db
+      .select()
+      .from(schema.anonymousGraves)
+      .where(and(eq(schema.anonymousGraves.clanId, clanId), eq(schema.anonymousGraves.number, number)))
+      .limit(1);
+    const row = rows[0];
+    if (!row) {
+      throw new Error(`Created anonymous grave ${number} could not be reloaded.`);
+    }
+    return this.mapAnonymousGrave(row);
+  }
+
+  async updateAnonymousGrave(
+    clanId: string,
+    number: number,
+    patch: Partial<Pick<AnonymousGrave, 'burialAddress' | 'burialMapUrl'>>,
+  ): Promise<AnonymousGrave | null> {
+    const rows = await this.db
+      .select()
+      .from(schema.anonymousGraves)
+      .where(and(eq(schema.anonymousGraves.clanId, clanId), eq(schema.anonymousGraves.number, number)))
+      .limit(1);
+    const existing = rows[0];
+    if (!existing) return null;
+
+    const burialAddress = Object.prototype.hasOwnProperty.call(patch, 'burialAddress')
+      ? patch.burialAddress ?? null
+      : existing.burialAddress;
+    const burialMapUrl = Object.prototype.hasOwnProperty.call(patch, 'burialMapUrl')
+      ? patch.burialMapUrl ?? null
+      : existing.burialMapUrl;
+    await this.db
+      .update(schema.anonymousGraves)
+      .set({ burialAddress, burialMapUrl })
+      .where(and(eq(schema.anonymousGraves.clanId, clanId), eq(schema.anonymousGraves.number, number)));
+
+    return this.mapAnonymousGrave({ ...existing, burialAddress, burialMapUrl });
+  }
+
+  async deleteAnonymousGrave(clanId: string, number: number): Promise<boolean> {
+    const existing = await this.db
+      .select({ number: schema.anonymousGraves.number })
+      .from(schema.anonymousGraves)
+      .where(and(eq(schema.anonymousGraves.clanId, clanId), eq(schema.anonymousGraves.number, number)))
+      .limit(1);
+    if (!existing[0]) return false;
+    await this.db
+      .delete(schema.anonymousGraves)
+      .where(and(eq(schema.anonymousGraves.clanId, clanId), eq(schema.anonymousGraves.number, number)));
     return true;
   }
 

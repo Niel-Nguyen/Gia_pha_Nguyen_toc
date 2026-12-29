@@ -45,6 +45,31 @@ function createFixture() {
 }
 
 describe('FamilyService authorization and privacy', () => {
+  it('keeps anonymous graves separate, sequential, and editor-managed', async () => {
+    const { service, admin, editor, member } = createFixture();
+    const first = await service.createAnonymousGrave(SEED_CLAN_ID, editor, {
+      burialAddress: 'Nghĩa trang phía đông',
+    });
+    const second = await service.createAnonymousGrave(SEED_CLAN_ID, admin, {
+      burialMapUrl: 'https://maps.app.goo.gl/example',
+    });
+    expect(first.number).toBe(1);
+    expect(second.number).toBe(2);
+    expect((await service.listAnonymousGraves(SEED_CLAN_ID, member)).map((grave) => grave.number)).toEqual([
+      1,
+      2,
+    ]);
+
+    await expect(
+      service.createAnonymousGrave(SEED_CLAN_ID, member, { burialAddress: 'Không được phép' }),
+    ).rejects.toThrow(ServiceError);
+    await service.deleteAnonymousGrave(SEED_CLAN_ID, admin, first.number);
+    const next = await service.createAnonymousGrave(SEED_CLAN_ID, admin, {
+      burialAddress: 'Nghĩa trang phía tây',
+    });
+    expect(next.number).toBe(3);
+  });
+
   it('blocks pending members from reading clan data', async () => {
     const { service, pending } = createFixture();
     await expect(service.getTree(SEED_CLAN_ID, pending)).rejects.toThrow(ServiceError);

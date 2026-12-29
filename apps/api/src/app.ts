@@ -6,8 +6,10 @@ import {
   type ActorContext,
   type FamilyRepository,
 } from '@giapha/db';
-import { extractSessionClaims } from './auth';
+import { extractSessionClaims, SESSION_COOKIE_NAME, signSessionJwt } from './auth';
 import {
+  anonymousGraveNumberSchema,
+  createAnonymousGraveSchema,
   createEventSchema,
   createPersonSchema,
   createRelationshipSchema,
@@ -15,6 +17,7 @@ import {
   kinshipQuerySchema,
   peopleQuerySchema,
   treeQuerySchema,
+  updateAnonymousGraveSchema,
   updateMembershipSchema,
   updatePersonSchema,
 } from './validation';
@@ -23,6 +26,7 @@ export interface AppDependencies {
   repo: FamilyRepository;
   jwtSecret: string;
   defaultClanId?: string;
+  enableLocalDevAuth?: boolean;
   logger?: boolean;
 }
 
@@ -56,6 +60,55 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         }
       : false,
   });
+
+  if (deps.enableLocalDevAuth) {
+    const isLoopbackRequest = (request: FastifyRequest) =>
+      request.ip === '127.0.0.1' ||
+      request.ip === '::1' ||
+      request.ip.startsWith('::ffff:127.');
+
+    app.get('/api/dev/session', async (request, reply) => {
+      if (!isLoopbackRequest(request)) {
+        return sendError(reply, 403, 'LOCAL_ONLY', 'Đăng nhập local chỉ khả dụng trên máy này.');
+      }
+      return { enabled: true };
+    });
+
+    app.post('/api/dev/session', async (request, reply) => {
+      if (!isLoopbackRequest(request)) {
+        return sendError(reply, 403, 'LOCAL_ONLY', 'Đăng nhập local chỉ khả dụng trên máy này.');
+      }
+      if (!deps.jwtSecret) {
+        return sendError(reply, 503, 'AUTH_NOT_CONFIGURED', 'Thiếu MANUS_JWT_SECRET trong môi trường local.');
+      }
+
+      const token = signSessionJwt(
+        {
+          openId: 'local-dev-admin',
+          name: 'Quản trị viên local',
+          exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24,
+          localDev: true,
+        },
+        deps.jwtSecret,
+      );
+      reply.header(
+        'set-cookie',
+        `${SESSION_COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400`,
+      );
+      return { ok: true };
+    });
+
+    app.post('/api/dev/logout', async (request, reply) => {
+      if (!isLoopbackRequest(request)) {
+        return sendError(reply, 403, 'LOCAL_ONLY', 'Đăng xuất local chỉ khả dụng trên máy này.');
+      }
+      reply.header(
+        'set-cookie',
+        `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+      );
+      return { ok: true };
+    });
+  }
 
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof ServiceError) {
@@ -124,6 +177,7 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
         avatarUrl: user.avatarUrl,
       },
       memberships,
+      authMode: claims.localDev ? 'local-dev' : 'oauth',
     };
   });
 
@@ -162,6 +216,70 @@ export function buildApp(deps: AppDependencies): FastifyInstance {
       if (!actor) return;
 
       return service.getPersonDetail(request.params.clanId, actor, request.params.personId);
+    },
+  );
+
+  app.get<{ Params: { clanId: string } }>(
+    '/api/clans/:clanId/anonymous-graves',
+    async (request, reply) => {
+      const actor = await requireActor(request, reply, request.params.clanId);
+      if (!actor) return;
+      const graves = await service.listAnonymousGraves(request.params.clanId, actor);
+      return { graves };
+    },
+  );
+
+  app.post<{ Params: { clanId: string } }>(
+    '/api/clans/:clanId/anonymous-graves',
+    async (request, reply) => {
+      const actor = await requireActor(request, reply, request.params.clanId);
+      if (!actor) return;
+      const parsed = createAnonymousGraveSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return sendError(
+          reply,
+          400,
+          'VALIDATION_ERROR',
+          'Dữ liệu mộ vô danh không hợp lệ.',
+          parsed.error.flatten(),
+        );
+      }
+      const grave = await service.createAnonymousGrave(request.params.clanId, actor, parsed.data);
+      return reply.code(201).send({ grave });
+    },
+  );
+
+  app.patch<{ Params: { clanId: string; number: string } }>(
+    '/api/clans/:clanId/anonymous-graves/:number',
+    async (request, reply) => {
+      const actor = await requireActor(request, reply, request.params.clanId);
+      if (!actor) return;
+      const number = anonymousGraveNumberSchema.safeParse(request.params.number);
+      const parsed = updateAnonymousGraveSchema.safeParse(request.body);
+      if (!number.success || !parsed.success) {
+        return sendError(reply, 400, 'VALIDATION_ERROR', 'Dữ liệu mộ vô danh không hợp lệ.');
+      }
+      const grave = await service.updateAnonymousGrave(
+        request.params.clanId,
+        actor,
+        number.data,
+        parsed.data,
+      );
+      return { grave };
+    },
+  );
+
+  app.delete<{ Params: { clanId: string; number: string } }>(
+    '/api/clans/:clanId/anonymous-graves/:number',
+    async (request, reply) => {
+      const actor = await requireActor(request, reply, request.params.clanId);
+      if (!actor) return;
+      const number = anonymousGraveNumberSchema.safeParse(request.params.number);
+      if (!number.success) {
+        return sendError(reply, 400, 'VALIDATION_ERROR', 'Số mộ vô danh không hợp lệ.');
+      }
+      await service.deleteAnonymousGrave(request.params.clanId, actor, number.data);
+      return { deleted: true };
     },
   );
 

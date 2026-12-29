@@ -9,6 +9,7 @@ export interface SessionClaims {
   email?: string;
   avatarUrl?: string;
   exp?: number;
+  localDev?: boolean;
 }
 
 export function parseCookieHeader(header: string | undefined): Record<string, string> {
@@ -90,6 +91,7 @@ export function verifySessionJwt(token: string, secret: string): SessionClaims |
       email: typeof payload.email === 'string' ? payload.email : undefined,
       avatarUrl: typeof payload.avatarUrl === 'string' ? payload.avatarUrl : undefined,
       exp: typeof payload.exp === 'number' ? payload.exp : undefined,
+      localDev: payload.localDev === true,
     };
   } catch {
     return null;

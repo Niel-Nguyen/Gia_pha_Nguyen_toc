@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import {
   canAddParentChildEdge,
   canAddUnionEdge,
+  formatGenealogyDate,
+  parseGenealogyDate,
   validatePersonDates,
   type Gender,
   type LivingStatus,
@@ -9,7 +11,7 @@ import {
   type Person,
   type UnionEdge,
 } from '@giapha/domain';
-import { generateClientId } from '../utils';
+import { generateClientId, getInitials, isGoogleMapsUrl } from '../utils';
 
 export type ModalMode =
   | { type: 'create_person' }
@@ -56,11 +58,18 @@ export function PersonModal({
   const [nickname, setNickname] = useState(editing?.nickname ?? '');
   const [gender, setGender] = useState<Gender>(editing?.gender ?? 'unknown');
   const [livingStatus, setLivingStatus] = useState<LivingStatus>(editing?.livingStatus ?? 'living');
-  const [birthYear, setBirthYear] = useState(editing?.birthYear ? String(editing.birthYear) : '');
-  const [deathYear, setDeathYear] = useState(editing?.deathYear ? String(editing.deathYear) : '');
+  const [birthDateInput, setBirthDateInput] = useState(
+    formatGenealogyDate(editing?.birthDate, editing?.birthYear),
+  );
+  const [deathDateInput, setDeathDateInput] = useState(
+    formatGenealogyDate(editing?.deathDate, editing?.deathYear),
+  );
   const [birthPlace, setBirthPlace] = useState(editing?.birthPlace ?? '');
   const [deathPlace, setDeathPlace] = useState(editing?.deathPlace ?? '');
+  const [burialAddress, setBurialAddress] = useState(editing?.burialAddress ?? '');
+  const [burialMapUrl, setBurialMapUrl] = useState(editing?.burialMapUrl ?? '');
   const [branch, setBranch] = useState(editing?.branch ?? anchor?.branch ?? 'Chi trưởng');
+  const [avatarUrl, setAvatarUrl] = useState(editing?.avatarUrl ?? '');
   const [generation, setGeneration] = useState(
     String(
       editing?.generation ??
@@ -78,6 +87,67 @@ export function PersonModal({
   );
   const [bio, setBio] = useState(editing?.bio ?? '');
   const [error, setError] = useState('');
+
+  const handleAvatarChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setError('Ảnh đại diện cần là tệp JPG, PNG hoặc WebP.');
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      setError('Ảnh tải lên không được vượt quá 12 MB.');
+      return;
+    }
+
+    try {
+      const source = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') resolve(reader.result);
+          else reject(new Error('Không đọc được ảnh đã chọn.'));
+        };
+        reader.onerror = () => reject(reader.error ?? new Error('Không đọc được ảnh đã chọn.'));
+        reader.readAsDataURL(file);
+      });
+
+      const image = new Image();
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve();
+        image.onerror = () => reject(new Error('Tệp ảnh không hợp lệ hoặc bị hỏng.'));
+        image.src = source;
+      });
+
+      const scale = Math.min(1, 256 / Math.max(image.naturalWidth, image.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Trình duyệt không thể xử lý ảnh này.');
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+      let compressed = canvas.toDataURL('image/webp', 0.78);
+      if (!compressed.startsWith('data:image/webp,')) {
+        compressed = canvas.toDataURL('image/jpeg', 0.72);
+      }
+      if (compressed.length > 150_000) {
+        compressed = canvas.toDataURL('image/jpeg', 0.5);
+      }
+      if (compressed.length > 150_000) {
+        throw new Error('Ảnh sau khi nén vẫn quá lớn. Vui lòng chọn ảnh khác.');
+      }
+
+      setAvatarUrl(compressed);
+      setError('');
+    } catch (avatarError) {
+      setError(
+        avatarError instanceof Error ? avatarError.message : 'Không thể cập nhật ảnh đại diện.',
+      );
+    }
+  };
 
   useEffect(() => {
     if (anchor) {
@@ -134,22 +204,33 @@ export function PersonModal({
       return;
     }
 
-    const parsedBirth = birthYear.trim() ? Number(birthYear) : undefined;
-    const parsedDeath = deathYear.trim() ? Number(deathYear) : undefined;
-    const parsedGen = Number(generation) || 1;
-
-    if (parsedBirth !== undefined && Number.isNaN(parsedBirth)) {
-      setError('Năm sinh không hợp lệ.');
+    if (
+      livingStatus === 'deceased' &&
+      burialMapUrl.trim() &&
+      !isGoogleMapsUrl(burialMapUrl.trim())
+    ) {
+      setError('Liên kết mộ phần phải là địa chỉ Google Maps hợp lệ.');
       return;
     }
-    if (parsedDeath !== undefined && Number.isNaN(parsedDeath)) {
-      setError('Năm mất không hợp lệ.');
+
+    const parsedBirth = birthDateInput.trim() ? parseGenealogyDate(birthDateInput) : null;
+    const parsedDeath = deathDateInput.trim() ? parseGenealogyDate(deathDateInput) : null;
+    const parsedGen = Number(generation) || 1;
+
+    if (birthDateInput.trim() && !parsedBirth) {
+      setError('Ngày sinh hãy nhập theo ngày/tháng/năm, tháng/năm hoặc năm.');
+      return;
+    }
+    if (deathDateInput.trim() && !parsedDeath) {
+      setError('Ngày mất hãy nhập theo ngày/tháng/năm, tháng/năm hoặc năm.');
       return;
     }
 
     const dateError = validatePersonDates({
-      birthYear: parsedBirth,
-      deathYear: parsedDeath,
+      birthYear: parsedBirth?.year,
+      deathYear: parsedDeath?.year,
+      birthDate: parsedBirth?.value,
+      deathDate: parsedDeath?.value,
       livingStatus,
     });
     if (dateError) {
@@ -165,10 +246,16 @@ export function PersonModal({
       gender,
       livingStatus,
       privacyLevel: livingStatus === 'living' ? 'private' : 'members_only',
-      birthYear: parsedBirth,
-      deathYear: parsedDeath,
+      birthYear: parsedBirth?.year,
+      deathYear: parsedDeath?.year,
+      birthDate: parsedBirth?.value ?? '',
+      deathDate: parsedDeath?.value ?? '',
       birthPlace: birthPlace.trim() || undefined,
       deathPlace: deathPlace.trim() || undefined,
+      avatarUrl,
+      burialAddress:
+        livingStatus === 'deceased' ? burialAddress.trim() || undefined : undefined,
+      burialMapUrl: livingStatus === 'deceased' ? burialMapUrl.trim() || undefined : undefined,
       bio: bio.trim() || undefined,
       branch: branch.trim() || 'Chi trưởng',
       generation: Math.max(1, parsedGen),
@@ -248,6 +335,36 @@ export function PersonModal({
             </label>
           ) : (
             <>
+              <div className="avatar-editor">
+                <div className="avatar-editor__preview">
+                  {avatarUrl ? (
+                    <img src={avatarUrl} alt={`Ảnh đại diện ${fullName || 'thành viên'}`} />
+                  ) : (
+                    getInitials(fullName || 'TV')
+                  )}
+                </div>
+                <div className="avatar-editor__controls">
+                  <label>
+                    <span>Ảnh đại diện</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(event) => void handleAvatarChange(event)}
+                    />
+                  </label>
+                  <small>Ảnh được tự động thu nhỏ và lưu cùng hồ sơ.</small>
+                  {avatarUrl && (
+                    <button
+                      className="link-button"
+                      type="button"
+                      onClick={() => setAvatarUrl('')}
+                    >
+                      Xóa ảnh
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="form-grid">
                 <label>
                   <span>Họ và tên *</span>
@@ -291,23 +408,51 @@ export function PersonModal({
                 </label>
               </div>
 
+              {livingStatus === 'deceased' && (
+                <div className="burial-fields">
+                  <p className="eyebrow">MỘ PHẦN</p>
+                  <div className="form-grid">
+                    <label>
+                      <span>Địa chỉ mộ phần</span>
+                      <input
+                        value={burialAddress}
+                        onChange={(event) => setBurialAddress(event.target.value)}
+                        placeholder="Địa chỉ nghĩa trang, khu, hàng, số mộ"
+                      />
+                    </label>
+                    <label>
+                      <span>Liên kết Google Maps</span>
+                      <input
+                        type="url"
+                        value={burialMapUrl}
+                        onChange={(event) => setBurialMapUrl(event.target.value)}
+                        placeholder="https://maps.app.goo.gl/..."
+                      />
+                    </label>
+                  </div>
+                  <small>
+                    Nếu chỉ nhập địa chỉ, hồ sơ sẽ tạo liên kết tìm kiếm vị trí trên Google Maps.
+                  </small>
+                </div>
+              )}
+
               <div className="form-grid">
                 <label>
-                  <span>Năm sinh</span>
+                  <span>Ngày sinh</span>
                   <input
-                    type="number"
-                    value={birthYear}
-                    onChange={(e) => setBirthYear(e.target.value)}
-                    placeholder="VD: 1990"
+                    value={birthDateInput}
+                    onChange={(e) => setBirthDateInput(e.target.value)}
+                    placeholder="dd/mm/yyyy, mm/yyyy hoặc yyyy"
+                    inputMode="numeric"
                   />
                 </label>
                 <label>
-                  <span>Năm mất</span>
+                  <span>Ngày mất</span>
                   <input
-                    type="number"
-                    value={deathYear}
-                    onChange={(e) => setDeathYear(e.target.value)}
-                    placeholder="Để trống nếu còn sống"
+                    value={deathDateInput}
+                    onChange={(e) => setDeathDateInput(e.target.value)}
+                    placeholder="dd/mm/yyyy, mm/yyyy hoặc yyyy"
+                    inputMode="numeric"
                     disabled={livingStatus === 'living'}
                   />
                 </label>

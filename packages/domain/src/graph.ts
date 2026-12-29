@@ -6,6 +6,7 @@ import type {
   Person,
   UnionEdge,
 } from './types';
+import { parseGenealogyDate } from './dates';
 
 function buildChildrenAdjacency(parentChildEdges: ParentChildEdge[]): Map<string, string[]> {
   const adjacency = new Map<string, string[]>();
@@ -316,15 +317,15 @@ export function calculateGenerations(
 }
 
 /**
- * Projects a root-scoped subgraph around rootPersonId covering up to
- * maxGenerations levels (including spouses of included people).
+ * Projects a root-scoped subgraph around rootPersonId covering the requested
+ * generation count (including spouses of included people).
  */
 export function projectSubgraphByRoot(
   rootPersonId: string,
   people: Person[],
   parentChildEdges: ParentChildEdge[],
   unionEdges: UnionEdge[],
-  maxGenerations = 5,
+  maxGenerations = Number.MAX_SAFE_INTEGER,
 ): GraphProjection {
   const peopleById = new Map(people.map((p) => [p.id, p]));
   const calculated = calculateGenerations(people, parentChildEdges, unionEdges);
@@ -413,9 +414,7 @@ export function findIsolatedPersonIds(
 
 export function parseYearFromDate(value?: string): number | undefined {
   if (!value) return undefined;
-  const match = value.match(/^(\d{4})/);
-  if (!match) return undefined;
-  return Number(match[1]);
+  return parseGenealogyDate(value)?.year;
 }
 
 export function validatePersonDates(person: {
@@ -429,6 +428,12 @@ export function validatePersonDates(person: {
   const deathYear = person.deathYear ?? parseYearFromDate(person.deathDate);
   const currentYear = new Date().getFullYear();
 
+  if (person.birthDate?.trim() && !parseGenealogyDate(person.birthDate)) {
+    return 'Ngày sinh cần theo định dạng ngày/tháng/năm, tháng/năm hoặc năm.';
+  }
+  if (person.deathDate?.trim() && !parseGenealogyDate(person.deathDate)) {
+    return 'Ngày mất cần theo định dạng ngày/tháng/năm, tháng/năm hoặc năm.';
+  }
   if (birthYear !== undefined && (birthYear < 1000 || birthYear > currentYear + 1)) {
     return `Năm sinh (${birthYear}) không hợp lệ.`;
   }
